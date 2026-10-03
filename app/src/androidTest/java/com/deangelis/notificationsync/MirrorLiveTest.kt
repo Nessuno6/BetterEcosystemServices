@@ -1,0 +1,58 @@
+package com.deangelis.notificationsync
+
+import android.app.Notification
+import android.app.NotificationManager
+import androidx.test.ext.junit.runners.AndroidJUnit4
+import androidx.test.platform.app.InstrumentationRegistry
+import org.json.JSONObject
+import org.junit.After
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertTrue
+import org.junit.Test
+import org.junit.runner.RunWith
+
+/** Posts mirrors on a real device and checks what the system made of them. */
+@RunWith(AndroidJUnit4::class)
+class MirrorLiveTest {
+    private val ctx = InstrumentationRegistry.getInstrumentation().targetContext
+    private val nm = ctx.getSystemService(NotificationManager::class.java)
+
+    private fun payload(key: String, kind: OngoingKind, live: Boolean) = JSONObject()
+        .put("key", key).put("pkg", "com.example.test").put("app", "Test")
+        .put("title", "Head north on Via Roma").put("text", "200 m")
+        .put("ongoing", true).put("kind", kind.name).put("live", live).put("critical", "5 min")
+
+    /** notify() is asynchronous, so give the system a moment to list it. */
+    private fun posted(key: String): Notification {
+        repeat(30) {
+            nm.activeNotifications.firstOrNull { it.tag == key }?.let { return it.notification }
+            Thread.sleep(100)
+        }
+        throw AssertionError("$key was never posted")
+    }
+
+    @Test
+    fun liveOriginalBecomesLiveMirror() {
+        assertTrue("Live notifications permission missing", nm.canPostPromotedNotifications())
+        Mirror.post(ctx, payload("test-live", OngoingKind.Navigation, live = true), silent = true)
+        val n = posted("test-live")
+        assertEquals(OngoingKind.Navigation.channelId, n.channelId)
+        assertTrue("not ongoing", n.flags and Notification.FLAG_ONGOING_EVENT != 0)
+        assertTrue("not promoted to a Live Update", n.flags and Notification.FLAG_PROMOTED_ONGOING != 0)
+        assertEquals("5 min", n.shortCriticalText)
+    }
+
+    @Test
+    fun normalOriginalStaysNormal() {
+        Mirror.post(ctx, payload("test-plain", OngoingKind.Video, live = false), silent = true)
+        val n = posted("test-plain")
+        assertEquals(OngoingKind.Video.channelId, n.channelId)
+        assertTrue("promoted without being live", n.flags and Notification.FLAG_PROMOTED_ONGOING == 0)
+    }
+
+    @After
+    fun cleanUp() {
+        Mirror.cancel(ctx, "test-live")
+        Mirror.cancel(ctx, "test-plain")
+    }
+}

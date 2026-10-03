@@ -1,0 +1,14 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <style name="Theme.NotificationSync" parent="android:Theme.Material.Light.NoActionBar">
+        <item name="android:windowBackground">#FFF2F2F4</item>
+    </style>
+
+    <!-- Floating reply sheet: the app behind stays visible; Compose draws the scrim. -->
+    <style name="Theme.NotificationSync.Sheet" parent="android:Theme.Material.Light.NoActionBar">
+        <item name="android:windowIsTranslucent">true</item>
+        <item name="android:windowBackground">@android:color/transparent</item>
+        <item name="android:windowAnimationStyle">@android:style/Animation.InputMethod</item>
+        <item name="android:backgroundDimEnabled">false</item>
+    </style>
+</resources>

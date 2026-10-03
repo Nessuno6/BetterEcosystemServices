@@ -1,0 +1,36 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Persistent notification category: everything-else (dark). Generated from persistent-notification-icons/dark/everything-else.svg -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="24dp"
+    android:height="24dp"
+    android:viewportWidth="24"
+    android:viewportHeight="24">
+    <path
+        android:strokeColor="#FF6A98FF"
+        android:strokeWidth="1.6"
+        android:strokeLineCap="round"
+        android:strokeLineJoin="round"
+        android:fillColor="#00000000"
+        android:pathData="M6,4H8.5A2,2 0 0,1 10.5,6V8.5A2,2 0 0,1 8.5,10.5H6A2,2 0 0,1 4,8.5V6A2,2 0 0,1 6,4Z" />
+    <path
+        android:strokeColor="#FF6A98FF"
+        android:strokeWidth="1.6"
+        android:strokeLineCap="round"
+        android:strokeLineJoin="round"
+        android:fillColor="#00000000"
+        android:pathData="M15.5,4H18A2,2 0 0,1 20,6V8.5A2,2 0 0,1 18,10.5H15.5A2,2 0 0,1 13.5,8.5V6A2,2 0 0,1 15.5,4Z" />
+    <path
+        android:strokeColor="#FF6A98FF"
+        android:strokeWidth="1.6"
+        android:strokeLineCap="round"
+        android:strokeLineJoin="round"
+        android:fillColor="#00000000"
+        android:pathData="M6,13.5H8.5A2,2 0 0,1 10.5,15.5V18A2,2 0 0,1 8.5,20H6A2,2 0 0,1 4,18V15.5A2,2 0 0,1 6,13.5Z" />
+    <path
+        android:strokeColor="#FF8CC4FF"
+        android:strokeWidth="1.6"
+        android:strokeLineCap="round"
+        android:strokeLineJoin="round"
+        android:fillColor="#00000000"
+        android:pathData="M13.5,16.75a3.25,3.25 0 1,0 6.5,0a3.25,3.25 0 1,0 -6.5,0Z" />
+</vector>

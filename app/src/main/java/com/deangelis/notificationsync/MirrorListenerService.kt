@@ -1,0 +1,196 @@
+package com.deangelis.notificationsync
+
+import android.app.Notification
+import android.app.RemoteInput
+import android.content.ComponentName
+import android.content.Intent
+import android.media.session.MediaController
+import android.os.Bundle
+import android.service.notification.NotificationListenerService
+import android.service.notification.StatusBarNotification
+import org.json.JSONObject
+import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.Executors
+
+/**
+ * Sees every notification on this device. Forwards new/updated/removed ones to the peer, and
+ * when the user dismisses one of our mirrors, asks the peer to dismiss the original.
+ */
+class MirrorListenerService : NotificationListenerService() {
+
+    private val worker = Executors.newSingleThreadExecutor()
+
+    /** key -> hash of what we last sent, to skip identical re-posts and know what the peer has. */
+    private val sent = object : LinkedHashMap<String, Int>(64, 0.75f, true) {
+        override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, Int>?) = size > 300
+    }
+
+    override fun onListenerConnected() {
+        instance = this
+        SyncEngine.start(this)
+    }
+
+    override fun onListenerDisconnected() {
+        if (instance === this) instance = null
+        requestRebind(ComponentName(this, MirrorListenerService::class.java))
+    }
+
+    override fun onDestroy() {
+        if (instance === this) instance = null
+        players.keys.toList().forEach(::unfollowPlayer)
+        worker.shutdown()
+        super.onDestroy()
+    }
+
+    /** Media sessions we follow, so seeks and play/pause reach the peer even when the notification doesn't change. */
+    private val players = ConcurrentHashMap<String, Pair<MediaController, MediaController.Callback>>()
+
+    override fun onNotificationPosted(sbn: StatusBarNotification) {
+        if (!shouldMirror(sbn)) return
+        SyncPrefs.markSeen(this, sbn.packageName)
+        if (sbn.packageName !in SyncPrefs.allowed(this)) return
+        followPlayer(sbn)
+        forward(sbn)
+    }
+
+    private fun forward(sbn: StatusBarNotification) {
+        worker.execute {
+            val msg = Mirror.encode(this, sbn, smartReplies(sbn.key)) ?: return@execute
+            val hash = msg.toString().hashCode()
+            synchronized(sent) {
+                if (sent[sbn.key] == hash) return@execute
+                sent[sbn.key] = hash
+            }
+            SyncEngine.send(msg)
+        }
+    }
+
+    private fun followPlayer(sbn: StatusBarNotification) {
+        val controller = MediaMirror.controller(this, sbn.notification) ?: return
+        if (players[sbn.key]?.first?.sessionToken == controller.sessionToken) return
+        unfollowPlayer(sbn.key)
+        val key = sbn.key
+        val cb = object : MediaController.Callback() {
+            override fun onPlaybackStateChanged(state: android.media.session.PlaybackState?) = refresh(key)
+            override fun onMetadataChanged(metadata: android.media.MediaMetadata?) = refresh(key)
+            override fun onSessionDestroyed() = unfollowPlayer(key)
+        }
+        controller.registerCallback(cb, android.os.Handler(mainLooper))
+        players[key] = controller to cb
+    }
+
+    private fun unfollowPlayer(key: String) {
+        players.remove(key)?.let { (c, cb) -> c.unregisterCallback(cb) }
+    }
+
+    private fun refresh(key: String) {
+        val sbn = runCatching { activeNotifications }.getOrNull()?.firstOrNull { it.key == key } ?: return
+        if (shouldMirror(sbn) && sbn.packageName in SyncPrefs.allowed(this)) forward(sbn)
+    }
+
+    /** A button on the peer's mirrored player (play, pause, next, seek…). */
+    fun mediaCommand(key: String, cmd: String, pos: Long) {
+        val sbn = runCatching { activeNotifications }.getOrNull()?.firstOrNull { it.key == key } ?: return
+        MediaMirror.execute(this, sbn.notification, cmd, pos)
+    }
+
+    override fun onNotificationRemoved(sbn: StatusBarNotification, rankingMap: RankingMap, reason: Int) {
+        if (sbn.packageName == packageName) {
+            // The user swiped/tapped/cleared one of our mirrors: dismiss the original on the peer.
+            // If the original can't be dismissed there (calls, players…), the peer sends it back.
+            if (Mirror.isMirror(sbn) && sbn.tag != null && reason in USER_DISMISS_REASONS) {
+                if (Mirror.keepsOnDismiss(sbn)) Mirror.dismissedLocally(sbn.tag)
+                else SyncEngine.send(JSONObject().put("t", "dismiss").put("key", sbn.tag))
+            }
+            return
+        }
+        unfollowPlayer(sbn.key)
+        val wasSent = synchronized(sent) { sent.remove(sbn.key) != null }
+        if (!wasSent) return
+        // Swiped away / cleared by the user here, and this app keeps mirrors: the peer holds on to its copy.
+        // If the app removed it itself (e.g. the chat was read), the mirror goes too.
+        val userCleared = reason == REASON_CANCEL || reason == REASON_CANCEL_ALL || reason == REASON_GROUP_SUMMARY_CANCELED
+        val t = if (userCleared && sbn.packageName in SyncPrefs.keepOnDismiss(this)) "detach" else "remove"
+        SyncEngine.send(JSONObject().put("t", t).put("key", sbn.key))
+    }
+
+    /**
+     * The peer's user dismissed our notification over there. Persistent ones are only as
+     * dismissible as here: if the system refused (calls, media, some services), re-send it so the
+     * mirror comes back.
+     */
+    fun dismissOriginal(key: String) {
+        if (key.isEmpty()) return
+        runCatching { cancelNotification(key) }
+        android.os.Handler(mainLooper).postDelayed({
+            val sbn = runCatching { activeNotifications }.getOrNull()?.firstOrNull { it.key == key } ?: return@postDelayed
+            synchronized(sent) { sent.remove(key) }
+            if (shouldMirror(sbn) && sbn.packageName in SyncPrefs.allowed(this)) forward(sbn)
+        }, 800)
+    }
+
+    /**
+     * The user replied to our mirror on the peer: fill in the original notification's reply
+     * field and fire it, exactly as if they had typed into it here. Returns false if it's gone.
+     */
+    fun reply(key: String, text: String): Boolean {
+        val sbn = runCatching { activeNotifications }.getOrNull()?.firstOrNull { it.key == key } ?: return false
+        val action = Mirror.replyAction(sbn.notification) ?: return false
+        val inputs = action.remoteInputs
+        val results = Bundle().apply {
+            inputs.filter { it.allowFreeFormInput }.forEach { putCharSequence(it.resultKey, text) }
+        }
+        val intent = Intent()
+        RemoteInput.addResultsToIntent(inputs, intent, results)
+        RemoteInput.setResultsSource(intent, RemoteInput.SOURCE_FREE_FORM_INPUT)
+        return runCatching { action.actionIntent.send(this, 0, intent) }.isSuccess
+    }
+
+    /** System-generated suggestions (Android's own smart replies), when the device provides them. */
+    private fun smartReplies(key: String): List<CharSequence> {
+        val r = Ranking()
+        val found = runCatching { currentRanking.getRanking(key, r) }.getOrDefault(false)
+        return if (found) r.smartReplies else emptyList()
+    }
+
+    /** Everything currently on screen that the peer should be showing. */
+    fun snapshot(): List<JSONObject> {
+        if (!SyncPrefs.syncEnabled(this)) {
+            synchronized(sent) { sent.clear() }
+            return emptyList()
+        }
+        val allowed = SyncPrefs.allowed(this)
+        val active = runCatching { activeNotifications }.getOrNull() ?: return emptyList()
+        val items = active
+            .filter { shouldMirror(it) && it.packageName in allowed }
+            .onEach { followPlayer(it) }
+            .mapNotNull { Mirror.encode(this, it, smartReplies(it.key)) }
+        synchronized(sent) {
+            sent.clear()
+            items.forEach { sent[it.getString("key")] = it.toString().hashCode() }
+        }
+        return items
+    }
+
+    private fun shouldMirror(sbn: StatusBarNotification): Boolean {
+        if (sbn.packageName == packageName) return false
+        if (!SyncPrefs.syncEnabled(this)) return false
+        val flags = sbn.notification.flags
+        if (flags and Notification.FLAG_GROUP_SUMMARY != 0) return false
+        if (sbn.isOngoing || !sbn.isClearable) {
+            // LOCAL_ONLY is ignored here: apps like Maps set it on navigation just to keep it off
+            // watches, and persistent kinds are an explicit opt-in anyway.
+            return OngoingKind.of(this, sbn) in SyncPrefs.ongoingKinds(this)
+        }
+        if (flags and Notification.FLAG_LOCAL_ONLY != 0) return false
+        return true
+    }
+
+    companion object {
+        @Volatile var instance: MirrorListenerService? = null
+            private set
+
+        // Swiping a whole group away reaches each child as GROUP_SUMMARY_CANCELED.
+        private val USER_DISMISS_REASONS = setOf(REASON_CANCEL, REASON_CLICK, REASON_CANCEL_ALL, REASON_GROUP_SUMMARY_CANCELED)
+    }
+}
