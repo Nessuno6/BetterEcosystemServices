@@ -4,7 +4,6 @@ import android.app.Notification
 import android.content.Context
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
-import android.media.AudioAttributes
 import android.media.AudioManager
 import android.media.VolumeProvider
 import android.media.MediaMetadata
@@ -109,9 +108,11 @@ object MediaMirror {
                     override fun onStop() = command(key, "stop")
                     override fun onSeekTo(pos: Long) = command(key, "seek", pos)
                 }, main)
-                isActive = true
             }
         }
+        // Remote before anything else: an active, playing session that's still local makes One UI think
+        // this device started playing, and Buds Auto Switch pulls the earbuds away from the real player.
+        remoteVolume(ctx, s, key, media, device)
         val art = media.optString("art").takeIf { !media.isNull("art") && it.isNotEmpty() }
             ?.let { runCatching { Base64.decode(it, Base64.DEFAULT).let { b -> BitmapFactory.decodeByteArray(b, 0, b.size) } }.getOrNull() }
             ?: fallbackArt
@@ -135,7 +136,7 @@ object MediaMirror {
                 .build()
         )
         lastMedia[key] = media to device
-        remoteVolume(ctx, s, key, media, device)
+        if (!s.isActive) s.isActive = true
         return s.sessionToken
     }
 
@@ -154,25 +155,23 @@ object MediaMirror {
     }
 
     /**
-     * The sound comes from the other device: mark the session as remote playback there, so the
-     * player doesn't claim "This phone" and volume changes go to the device that's playing.
+     * The sound comes from the other device: the session is always remote playback there, so the
+     * player doesn't claim "This phone" and the system never sees local audio starting here. With the
+     * volume switch on, volume changes go to the device that's playing; off, the volume is fixed,
+     * which keeps volume keys on this device.
      */
     private fun remoteVolume(ctx: Context, s: MediaSession, key: String, media: JSONObject, device: String) {
         val max = media.optInt("volumeMax")
-        if (max <= 0 || !SyncPrefs.remoteVolume(ctx)) {
-            // Back to a normal local player: volume keys control this device again.
-            if (volumes.remove(key) != null) {
-                s.setPlaybackToLocal(AudioAttributes.Builder().setUsage(AudioAttributes.USAGE_MEDIA).build())
-            }
-            return
-        }
-        val current = media.optInt("volume").coerceIn(0, max)
+        val control = max > 0 && SyncPrefs.remoteVolume(ctx)
+        val type = if (control) VolumeProvider.VOLUME_CONTROL_ABSOLUTE else VolumeProvider.VOLUME_CONTROL_FIXED
+        val current = if (control) media.optInt("volume").coerceIn(0, max) else 0
         val existing = volumes[key]
-        if (existing != null && existing.maxVolume == max) {
-            if (existing.currentVolume != current) existing.currentVolume = current
+        if (existing != null && existing.volumeControl == type && existing.maxVolume == (if (control) max else 0)) {
+            if (control && existing.currentVolume != current) existing.currentVolume = current
             return
         }
-        val provider = object : VolumeProvider(VOLUME_CONTROL_ABSOLUTE, max, current, device) {
+        val provider = if (!control) object : VolumeProvider(VOLUME_CONTROL_FIXED, 0, 0, device) {}
+        else object : VolumeProvider(VOLUME_CONTROL_ABSOLUTE, max, current, device) {
             override fun onSetVolumeTo(volume: Int) = set(volume)
             override fun onAdjustVolume(direction: Int) = set(currentVolume + direction)
             private fun set(v: Int) {
@@ -191,12 +190,13 @@ object MediaMirror {
         sessions.remove(key)?.release()
     }
 
-    fun releaseAllExcept(keep: Set<String>) {
-        sessions.keys.filter { it !in keep }.forEach(::release)
+    /** Releases the players of mirrors starting with [prefix] (one origin device), except [keep]. */
+    fun releaseAllExcept(prefix: String, keep: Set<String>) {
+        sessions.keys.filter { it.startsWith(prefix) && it !in keep }.forEach(::release)
     }
 
     private fun command(key: String, cmd: String, pos: Long = 0) {
-        SyncEngine.send(JSONObject().put("t", "media").put("key", key).put("cmd", cmd).put("pos", pos))
+        SyncEngine.sendBack(key, JSONObject().put("t", "media").put("cmd", cmd).put("pos", pos))
     }
 
     private fun JSONObject.str(name: String): String? = optString(name).takeIf { !isNull(name) && it.isNotEmpty() }

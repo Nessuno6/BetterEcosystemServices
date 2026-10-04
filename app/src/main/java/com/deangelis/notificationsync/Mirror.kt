@@ -41,6 +41,19 @@ object Mirror {
 
     private fun contentOf(m: JSONObject) = listOf("title", "text", "big", "sub").map { m.optString(it) }.hashCode()
 
+    /**
+     * Mirrors are tagged "originDeviceId~originalKey": several devices may post notifications with
+     * the same key, and commands (dismiss, reply, media) go back to the device the original is on.
+     */
+    fun localKey(origin: String, key: String) = "$origin~$key"
+
+    /** (origin device id, its notification key), or null for something that isn't a mirror key. */
+    fun splitKey(localKey: String): Pair<String, String>? {
+        val i = localKey.indexOf('~')
+        if (i <= 0) return null
+        return localKey.substring(0, i) to localKey.substring(i + 1)
+    }
+
     // ------------------------------------------------------------- encoding
 
     fun encode(ctx: Context, sbn: StatusBarNotification, smartReplies: List<CharSequence> = emptyList()): JSONObject? {
@@ -271,7 +284,7 @@ object Mirror {
             return n
         }
         return runCatching {
-            val device = SyncEngine.peerApps.value.name ?: m.optString("name").ifBlank { "Other device" }
+            val device = m.optString("name").ifBlank { "Other device" }
             val token = MediaMirror.publish(ctx, key, media, m.optString("title"), m.optString("text"), art, device)
             Notification.Builder.recoverBuilder(ctx, n)
                 .setStyle(Notification.MediaStyle().setMediaSession(token))
@@ -402,17 +415,29 @@ object Mirror {
         ctx.getSystemService(NotificationManager::class.java).cancel(key, NOTIFICATION_ID)
     }
 
-    /** Make our mirrors match exactly the set of notifications the peer currently shows. */
-    fun replaceAll(ctx: Context, items: JSONArray) {
+    /** Make our mirrors of device [origin] match exactly the set of notifications it currently shows. */
+    fun replaceAll(ctx: Context, origin: String, items: JSONArray) {
         val nm = ctx.getSystemService(NotificationManager::class.java)
         val incoming = (0 until items.length()).mapNotNull { items.optJSONObject(it) }
         val keep = incoming.map { it.optString("key") }.toSet()
+        val prefix = localKey(origin, "")
         nm.activeNotifications
-            .filter { it.notification.channelId?.startsWith(CHANNEL_PREFIX) == true && it.tag !in keep && !isDetached(it) }
+            .filter { isMirror(it) && it.tag !in keep && !isDetached(it) }
+            // Its own mirrors, plus untagged ones left over from 1.4 (single device, plain keys).
+            .filter { it.tag?.startsWith(prefix) == true || it.tag?.contains('~') == false }
             .forEach { nm.cancel(it.tag, it.id) }
-        ongoingPayloads.keys.retainAll(keep)
-        MediaMirror.releaseAllExcept(keep)
+        ongoingPayloads.keys.removeIf { it.startsWith(prefix) && it !in keep }
+        MediaMirror.releaseAllExcept(prefix, keep)
         incoming.forEach { post(ctx, it, silent = true) }
+    }
+
+    /** Clears every mirror from device [origin] (turned off or forgotten). */
+    fun removeFrom(ctx: Context, origin: String) {
+        val nm = ctx.getSystemService(NotificationManager::class.java)
+        val prefix = localKey(origin, "")
+        nm.activeNotifications.filter { isMirror(it) && it.tag?.startsWith(prefix) == true }.forEach { cancel(ctx, it.tag) }
+        ongoingPayloads.keys.removeIf { it.startsWith(prefix) }
+        MediaMirror.releaseAllExcept(prefix, emptySet())
     }
 
     fun postTest(ctx: Context, from: String) {

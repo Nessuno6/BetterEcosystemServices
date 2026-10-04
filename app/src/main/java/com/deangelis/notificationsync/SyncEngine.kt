@@ -3,14 +3,15 @@ package com.deangelis.notificationsync
 import android.content.Context
 import android.net.ConnectivityManager
 import android.net.Network
+import android.net.NetworkCapabilities
 import android.net.nsd.NsdManager
 import android.net.nsd.NsdServiceInfo
 import android.util.Log
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
-import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.coroutines.flow.StateFlow
@@ -27,11 +28,14 @@ import java.net.ServerSocket
 import java.net.Socket
 import java.util.UUID
 import java.util.concurrent.Executors
+import java.util.concurrent.TimeUnit
 import kotlin.math.abs
+import com.deangelis.notificationsync.PeerInfo.Companion.strings
 
 /**
- * Finds the paired device on the local network via mDNS (NsdManager) and exchanges
- * encrypted JSON messages with it over short-lived TCP connections.
+ * Finds the other devices of the group (every device paired with the same code) on the local
+ * network via mDNS (NsdManager) and exchanges encrypted JSON messages with them over short-lived
+ * TCP connections, or through the internet relay ([CloudSync]) when they're elsewhere.
  *
  * Wire format: [int32 length][12-byte nonce + AES-GCM ciphertext of a UTF-8 JSON object].
  */
@@ -41,52 +45,71 @@ object SyncEngine {
     private const val MAX_FRAME = 2 * 1024 * 1024
     private const val MAX_CLOCK_SKEW_MS = 10 * 60 * 1000L
 
-    data class Peer(
-        val id: String,
-        val name: String,
-        val host: InetAddress,
-        val port: Int,
-        val lastSeen: Long,
+    /** Heard from through the relay this recently = connected via internet. */
+    private const val ONLINE_WINDOW_MS = 10 * 60 * 1000L
+
+    /** How long mDNS keeps actively scanning before it stops to save battery (it resumes on triggers). */
+    private const val DISCOVERY_WINDOW_MS = 120_000L
+
+    /** Messages every device gets, even one sync is turned off with: they carry names and on/off state. */
+    private val CONTROL = setOf("hello", "apps")
+
+    /** How we last reached another device. [host] is set while it's on this network. */
+    data class Link(
+        val host: InetAddress? = null,
+        val port: Int = 0,
+        val lanSeen: Long = 0,
+        val cloudSeen: Long = 0,
     )
+
+    enum class Via { Lan, Internet, Offline }
 
     data class Status(
         val running: Boolean = false,
         val paired: Boolean = false,
         val port: Int = 0,
-        val peer: Peer? = null,
+        /** Device id -> how to reach it. */
+        val links: Map<String, Link> = emptyMap(),
         val lastEvent: String? = null,
         val lastError: String? = null,
-    )
+    ) {
+        fun via(id: String): Via {
+            val l = links[id] ?: return Via.Offline
+            return when {
+                l.host != null -> Via.Lan
+                System.currentTimeMillis() - l.cloudSeen < ONLINE_WINDOW_MS -> Via.Internet
+                else -> Via.Offline
+            }
+        }
+    }
 
     private val _status = MutableStateFlow(Status())
     val status: StateFlow<Status> = _status
 
-    /** Which apps the paired device has installed / is sending. */
-    data class PeerApps(
-        val name: String? = null,
-        val installed: Set<String> = emptySet(),
-        val allowed: Set<String> = emptySet(),
-        val pending: Map<String, Boolean> = emptyMap(),
-    )
+    /** Every other device we know of, by id. */
+    private val _peers = MutableStateFlow<Map<String, PeerInfo>>(emptyMap())
+    val peers: StateFlow<Map<String, PeerInfo>> = _peers
 
-    private val _peerApps = MutableStateFlow(PeerApps())
-    val peerApps: StateFlow<PeerApps> = _peerApps
-
-    /** Bumped when the peer changes our whitelist, so open screens re-read it. */
+    /** Bumped when a peer changes our whitelist, so open screens re-read it. */
     private val _localAllowedVersion = MutableStateFlow(0)
     val localAllowedVersion: StateFlow<Int> = _localAllowedVersion
 
     private lateinit var app: Context
     private val io = Executors.newCachedThreadPool()
     private val sender = Executors.newSingleThreadExecutor()
+    private val timeouts = Executors.newSingleThreadScheduledExecutor()
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    private val peersLock = Any()
 
     @Volatile private var crypto: Crypto? = null
     private var server: ServerSocket? = null
     private var nsd: NsdManager? = null
     private var registration: NsdManager.RegistrationListener? = null
     private var discovery: NsdManager.DiscoveryListener? = null
+    private var discoveryStop: java.util.concurrent.ScheduledFuture<*>? = null
     private val resolving = mutableMapOf<String, NsdManager.ServiceInfoCallback>()
+    /** mDNS service name -> last resolved address, so re-announcements don't trigger new hellos. */
+    private val lanAddresses = mutableMapOf<String, Pair<InetAddress, Int>>()
     private var networkCallback: ConnectivityManager.NetworkCallback? = null
     private val seenMessageIds = object : LinkedHashMap<String, Unit>(256, 0.75f, false) {
         override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, Unit>?) = size > 500
@@ -99,22 +122,30 @@ object SyncEngine {
     fun start(context: Context) {
         app = context.applicationContext
         if (_status.value.running) return
-        loadPeerApps()
+        _peers.value = SyncPrefs.peers(app)
+        _sharedWith.value = SyncPrefs.sharedWith(app)
         val secret = SyncPrefs.secret(app)
         if (secret == null) {
             _status.value = Status(paired = false)
             return
         }
-        crypto = Crypto(secret)
+        val c = Crypto(secret)
+        crypto = c
+        // Internet relay: used for devices that aren't reachable here. On (re)connect, say hello
+        // through it to swap fresh state with the ones we don't see on this network.
+        CloudSync.start(app, c, ::onCloudFrame) { helloViaRelay() }
         try {
             val ss = ServerSocket(0)
             server = ss
-            _status.value = Status(running = true, paired = true, port = ss.localPort, lastEvent = "Searching for paired device…")
+            _status.value = Status(running = true, paired = true, port = ss.localPort, lastEvent = "Searching for your devices…")
             io.execute { acceptLoop(ss) }
             nsd = app.getSystemService(NsdManager::class.java)
             register(ss.localPort)
-            startDiscovery()
+            ensureDiscovery()
+            reportWifi()
             watchNetwork()
+            // If we were sharing when the process stopped, show the ongoing notice again.
+            refreshSharingNotice()
         } catch (e: Exception) {
             Log.e(TAG, "start failed", e)
             _status.update { it.copy(lastError = "Could not start: ${e.message}") }
@@ -132,6 +163,7 @@ object SyncEngine {
         registration = null
         runCatching { server?.close() }
         server = null
+        CloudSync.stop()
         crypto = null
         _status.value = Status(paired = SyncPrefs.secret(app) != null)
     }
@@ -139,111 +171,334 @@ object SyncEngine {
     @Synchronized
     fun restart(context: Context) {
         app = context.applicationContext
-        if (SyncPrefs.secret(app) == null) SyncPrefs.clearPeer(app)
+        if (SyncPrefs.secret(app) == null) {
+            SyncPrefs.sharedWith(app).toList().forEach { setShared(it, false) }
+            SharingNotice.refreshActive(app, emptyList())
+            SharingNotice.cancelRequest(app)
+            Sharing.reset()
+            _pendingShareRequests.value = emptyMap()
+            SyncPrefs.clearPeers(app)
+            _peers.value = emptyMap()
+        }
         stop()
         start(context)
+    }
+
+    // ---------------------------------------------------------------- devices
+
+    private fun updatePeer(id: String, f: (PeerInfo) -> PeerInfo) {
+        synchronized(peersLock) {
+            val current = _peers.value
+            val before = current[id] ?: PeerInfo(id, "Device")
+            val after = f(before)
+            if (after == before && id in current) return
+            val map = current + (id to after)
+            _peers.value = map
+            SyncPrefs.setPeers(app, map)
+        }
+    }
+
+    /**
+     * The Devices switch. Off: nothing more goes to [id], its mirrors are cleared here, and it's
+     * told so it stops sending to us. On: both sides swap a fresh snapshot.
+     */
+    fun setPeerEnabled(id: String, on: Boolean) {
+        updatePeer(id) { it.copy(enabled = on) }
+        if (!on) Mirror.removeFrom(app, id)
+        sendApps(to = id)
+        if (on) sendHello(reply = false, to = id)
+    }
+
+    /** Removes [id] from the list. It comes back if it still has the pairing code and talks to us again. */
+    fun forgetPeer(id: String) {
+        synchronized(peersLock) {
+            val map = _peers.value - id
+            _peers.value = map
+            SyncPrefs.setPeers(app, map)
+        }
+        _status.update { it.copy(links = it.links - id) }
+        Mirror.removeFrom(app, id)
+        CloudSync.forget(id)
+        // Drop any sharing in either direction with it.
+        if (id in SyncPrefs.sharedWith(app)) stopSharing(id)
+        if (id in Sharing.active.value || id in Sharing.pending.value) cancelShare(id)
+        _pendingShareRequests.update { it - id }
+    }
+
+    private fun isTablet() = app.resources.configuration.smallestScreenWidthDp >= 600
+
+    // ------------------------------------------------- notification sharing (debug)
+
+    /** Devices this one is currently sharing all its notifications with. Observed by the Settings toggle. */
+    private val _sharedWith = MutableStateFlow<Set<String>>(emptySet())
+    val sharedWith: StateFlow<Set<String>> = _sharedWith
+
+    /** Single place that changes the shared-with set, so the pref and the observable stay in step. */
+    private fun setShared(id: String, on: Boolean) {
+        SyncPrefs.setSharedWith(app, id, on)
+        _sharedWith.value = SyncPrefs.sharedWith(app)
+    }
+
+    /** Names of the devices this one is currently sharing all notifications with. */
+    fun sharingNames(): List<String> =
+        SyncPrefs.sharedWith(app).mapNotNull { _peers.value[it]?.name ?: Sharing.active.value[it] }
+
+    private fun refreshSharingNotice() = SharingNotice.refreshActive(app, sharingNames())
+
+    /** This device asks [id] to share all its notifications with us. */
+    fun requestShare(id: String) {
+        Sharing.markRequested(id, _peers.value[id]?.name ?: "Device")
+        sendTo(id, JSONObject().put("t", "shareReq"))
+    }
+
+    /** Cancel a request, or stop viewing a device that's sharing with us. */
+    fun cancelShare(id: String) {
+        Sharing.markStopped(id)
+        sendTo(id, JSONObject().put("t", "shareCancel"))
+    }
+
+    /** We grant [id]'s request (only called after biometric auth here): start sharing everything with it. */
+    fun grantShare(id: String) {
+        setShared(id, true)
+        _pendingShareRequests.update { it - id }
+        SharingNotice.cancelRequest(app)
+        refreshSharingNotice()
+        sendTo(id, JSONObject().put("t", "shareGrant"))
+    }
+
+    fun denyShare(id: String) {
+        _pendingShareRequests.update { it - id }
+        SharingNotice.cancelRequest(app)
+        sendTo(id, JSONObject().put("t", "shareDeny"))
+    }
+
+    /** Stop sharing with [id] (the Settings toggle). */
+    fun stopSharing(id: String) {
+        setShared(id, false)
+        refreshSharingNotice()
+        sendTo(id, JSONObject().put("t", "shareStop"))
+    }
+
+    fun stopAllSharing(context: Context) {
+        app = context.applicationContext
+        SyncPrefs.sharedWith(app).forEach { stopSharing(it) }
+    }
+
+    /** Requests from other devices awaiting our decision: id -> name. */
+    private val _pendingShareRequests = MutableStateFlow<Map<String, String>>(emptyMap())
+    val pendingShareRequests: StateFlow<Map<String, String>> = _pendingShareRequests
+
+    /** Send one notification to the devices we share everything with (any app, bypassing the sync list). */
+    fun shareNotification(payload: JSONObject) {
+        val targets = SyncPrefs.sharedWith(app)
+        if (targets.isEmpty()) return
+        payload.put("t", "shared")
+        targets.forEach { sendTo(it, JSONObject(payload.toString())) }
     }
 
     // ---------------------------------------------------------------- sending
 
     /**
-     * Queues [payload] (which must contain "t") for delivery to the peer, if one is known.
-     * [onResult] (on a background thread) says whether it was handed over.
+     * Queues [payload] (which must contain "t") for every device we sync with. [onResult] (on a
+     * background thread) says whether it was handed over to at least one.
      */
-    fun send(payload: JSONObject, onResult: ((Boolean) -> Unit)? = null) {
-        sender.execute {
-            val c = crypto
-            val peer = _status.value.peer
-            if (c == null || peer == null) {
-                onResult?.invoke(false)
-                return@execute
-            }
-            payload.put("from", myId)
-                .put("name", SyncPrefs.deviceName(app))
-                .put("port", _status.value.port)
-                .put("ts", System.currentTimeMillis())
-                .put("id", UUID.randomUUID().toString())
-            val frame = c.seal(payload.toString().toByteArray())
-            try {
-                Socket().use { s ->
-                    s.connect(InetSocketAddress(peer.host, peer.port), 5000)
-                    s.soTimeout = 10000
-                    DataOutputStream(s.getOutputStream()).apply {
-                        writeInt(frame.size)
-                        write(frame)
-                        flush()
-                    }
-                }
-                _status.update { it.copy(lastError = null) }
-                onResult?.invoke(true)
-            } catch (e: Exception) {
-                Log.w(TAG, "send ${payload.optString("t")} failed", e)
-                _status.update { it.copy(lastError = "Can't reach ${peer.name}: ${e.message}") }
-                onResult?.invoke(false)
-            }
-        }
+    fun send(payload: JSONObject, onResult: ((Boolean) -> Unit)? = null) =
+        sender.execute { deliver(payload, only = null, restrictTo = null, onResult) }
+
+    /** Like [send], for one device only. */
+    fun sendTo(id: String, payload: JSONObject, onResult: ((Boolean) -> Unit)? = null) =
+        sender.execute { deliver(payload, only = id, restrictTo = null, onResult) }
+
+    /** Like [send], but only to the devices [pkg] is routed to (all of them when it has no restriction). */
+    fun sendForApp(pkg: String, payload: JSONObject, onResult: ((Boolean) -> Unit)? = null) =
+        sender.execute { deliver(payload, only = null, restrictTo = SyncPrefs.targetsFor(app, pkg), onResult) }
+
+    /** Sends a command about mirror [localKey] (dismiss, reply, media…) back to the device that posted the original. */
+    fun sendBack(localKey: String, payload: JSONObject, onResult: ((Boolean) -> Unit)? = null) {
+        val (origin, key) = Mirror.splitKey(localKey) ?: run { onResult?.invoke(false); return }
+        sendTo(origin, payload.put("key", key), onResult)
     }
 
-    /** Like [send], but if the peer isn't known yet (e.g. we were just started) waits up to [timeoutMs] for it. */
-    fun sendWhenConnected(payload: JSONObject, timeoutMs: Long = 15_000, onResult: (Boolean) -> Unit) {
+    /** Like [sendBack], but if the origin isn't reachable yet (e.g. we were just started) waits up to [timeoutMs] for it. */
+    fun sendBackWhenConnected(localKey: String, payload: JSONObject, timeoutMs: Long = 15_000, onResult: (Boolean) -> Unit) {
+        val origin = Mirror.splitKey(localKey)?.first ?: return onResult(false)
         scope.launch {
-            val found = withTimeoutOrNull(timeoutMs) { status.first { it.peer != null } } != null
-            if (found) send(payload, onResult) else onResult(false)
+            val found = withTimeoutOrNull(timeoutMs) {
+                while (_status.value.links[origin]?.host == null && !CloudSync.state.value.connected) delay(250)
+            } != null
+            if (found) sendBack(localKey, payload, onResult) else onResult(false)
         }
     }
 
-    fun sendTest() = send(JSONObject().put("t", "test"))
+    private fun stamp(payload: JSONObject, to: String?): JSONObject {
+        payload.put("from", myId)
+            .put("name", SyncPrefs.deviceName(app))
+            .put("port", _status.value.port)
+            .put("ts", System.currentTimeMillis())
+            .put("id", UUID.randomUUID().toString())
+        if (to != null) payload.put("to", to)
+        return payload
+    }
 
-    /** Re-send the full set after settings change so the peer adds/removes mirrors to match. */
-    fun resync() = io.execute {
-        sendSnapshot()
-        sendApps()
+    private fun deliver(payload: JSONObject, only: String?, restrictTo: Set<String>?, onResult: ((Boolean) -> Unit)?) {
+        val c = crypto ?: run { onResult?.invoke(false); return }
+        stamp(payload, only)
+        val control = payload.optString("t") in CONTROL
+        val peers = _peers.value
+        val links = _status.value.links
+        val members = CloudSync.state.value.members.keys
+        // Known devices, plus relay members we haven't heard from yet (they'll introduce themselves).
+        var candidates = (only?.let { setOf(it) } ?: (peers.keys + links.keys + members)) - myId
+        // Per-app routing: only the devices this app is sent to.
+        if (restrictTo != null) candidates = candidates.intersect(restrictTo)
+        val targets = candidates.filter { control || peers[it]?.active != false }
+        if (targets.isEmpty()) {
+            onResult?.invoke(false)
+            return
+        }
+        val frame = c.seal(payload.toString().toByteArray())
+        var delivered = false
+        val viaRelay = mutableListOf<String>()
+        targets.forEach { id ->
+            val link = links[id]
+            if (link?.host != null && sendLan(id, link, frame, payload.optString("t"))) delivered = true
+            else viaRelay += id
+        }
+        // Only devices that joined the relay room can get it there.
+        val relayTargets = viaRelay.filter { it in members }
+        if (relayTargets.isNotEmpty() && CloudSync.send(c.seal(forCloud(payload).toString().toByteArray()), relayTargets)) {
+            delivered = true
+        }
+        onResult?.invoke(delivered)
+    }
+
+    private fun write(host: InetAddress, port: Int, frame: ByteArray) {
+        val s = Socket()
+        // Writes have no timeout of their own: if the device vanishes mid-transfer (Wi-Fi dropped),
+        // close the socket so this single sender thread doesn't hang for minutes.
+        val watchdog = timeouts.schedule({ runCatching { s.close() } }, 15, TimeUnit.SECONDS)
+        try {
+            s.use {
+                s.connect(InetSocketAddress(host, port), 5000)
+                s.soTimeout = 10000
+                DataOutputStream(s.getOutputStream()).apply {
+                    writeInt(frame.size)
+                    write(frame)
+                    flush()
+                }
+            }
+        } finally {
+            watchdog.cancel(false)
+        }
+    }
+
+    private fun sendLan(id: String, link: Link, frame: ByteArray, type: String): Boolean = try {
+        write(link.host!!, link.port, frame)
+        _status.update { it.copy(lastError = null) }
+        true
+    } catch (e: Exception) {
+        Log.w(TAG, "send $type to $id failed", e)
+        // Forget the stale address so the next messages go straight to the relay; mDNS
+        // discovery sets it again as soon as the device shows up on this network.
+        val name = _peers.value[id]?.name ?: "your device"
+        _status.update {
+            val l = it.links[id]
+            if (l == null || l.host != link.host) it
+            else it.copy(
+                links = it.links + (id to l.copy(host = null)),
+                lastError = if (CloudSync.state.value.connected) null else "Can't reach $name: ${e.message}",
+            )
+        }
+        // Lost the LAN route: scan again to re-find it.
+        ensureDiscovery()
+        false
+    }
+
+    /** The relay counts against the Firebase quota: leave out big player artwork (the thumbnail stays). */
+    private fun forCloud(payload: JSONObject): JSONObject {
+        val copy = JSONObject(payload.toString())
+        fun strip(m: JSONObject?) { m?.optJSONObject("media")?.remove("art") }
+        strip(copy)
+        copy.optJSONArray("items")?.let { items -> for (i in 0 until items.length()) strip(items.optJSONObject(i)) }
+        return copy
     }
 
     /**
-     * Ask the peer to turn syncing of [pkg] on/off over there. Kept in a persistent queue
-     * until the peer confirms (via its next "apps" message), so it survives the peer being offline.
+     * Names of the devices a send reaches right now, for the Sent history ("Tab S11, A17").
+     * [restrictTo] limits it to an app's routed devices (null = all).
      */
-    fun requestRemoteAllow(pkg: String, on: Boolean) {
-        val pending = SyncPrefs.pendingRemote(app) + (pkg to on)
-        SyncPrefs.setPendingRemote(app, pending)
-        _peerApps.update { it.copy(pending = pending) }
-        send(JSONObject().put("t", "allow").put("pkg", pkg).put("on", on))
+    fun recipientSummary(restrictTo: Set<String>? = null): String? {
+        val links = _status.value.links
+        val reachable = _peers.value.values.filter {
+            it.active && (restrictTo == null || it.id in restrictTo) &&
+                (links[it.id]?.host != null || System.currentTimeMillis() - (links[it.id]?.cloudSeen ?: 0) < ONLINE_WINDOW_MS)
+        }
+        return reachable.joinToString(", ") { it.name }.ifEmpty { null }
     }
 
-    private fun flushPending() {
-        SyncPrefs.pendingRemote(app).forEach { (pkg, on) ->
-            send(JSONObject().put("t", "allow").put("pkg", pkg).put("on", on))
+    /** True if [pkg] is routed to device [id] (apps with no restriction go everywhere). */
+    private fun routeIncludes(pkg: String, id: String): Boolean =
+        SyncPrefs.targetsFor(app, pkg)?.contains(id) ?: true
+
+    /** Every device we currently sync with, by id. */
+    private fun syncTargets(): Set<String> =
+        (_peers.value.values.filter { it.active }.map { it.id } + _status.value.links.keys + CloudSync.state.value.members.keys).toSet() - myId
+
+    fun sendTest() = send(JSONObject().put("t", "test"))
+
+    /** Re-send the full set after settings change so the others add/remove mirrors to match. */
+    fun resync() = io.execute {
+        sendSnapshot(to = null)
+        sendApps(to = null)
+    }
+
+    /**
+     * Ask device [id] to turn syncing of [pkg] on/off over there. Kept in a persistent queue
+     * until it confirms (via its next "apps" message), so it survives the device being offline.
+     */
+    fun requestRemoteAllow(id: String, pkg: String, on: Boolean) {
+        updatePeer(id) { it.copy(pending = it.pending + (pkg to on)) }
+        sendTo(id, JSONObject().put("t", "allow").put("pkg", pkg).put("on", on))
+    }
+
+    private fun flushPending(id: String) {
+        _peers.value[id]?.pending?.forEach { (pkg, on) ->
+            sendTo(id, JSONObject().put("t", "allow").put("pkg", pkg).put("on", on))
         }
     }
 
-    private fun sendApps() {
-        send(
-            JSONObject().put("t", "apps")
-                .put("installed", JSONArray(SyncPrefs.launcherPackages(app).toList()))
-                .put("allowed", JSONArray(SyncPrefs.allowed(app).toList()))
-        )
+    private fun sendApps(to: String?) {
+        val payload = JSONObject().put("t", "apps")
+            .put("installed", JSONArray(SyncPrefs.launcherPackages(app).toList()))
+            .put("allowed", JSONArray(SyncPrefs.allowed(app).toList()))
+            // Devices the user turned off here, so they stop sending to us.
+            .put("off", JSONArray(_peers.value.values.filterNot { it.enabled }.map { it.id }))
+            .put("tablet", isTablet())
+            .put("account", CloudSync.state.value.email ?: JSONObject.NULL)
+        if (to == null) send(payload) else sendTo(to, payload)
     }
 
-    private fun loadPeerApps() {
-        _peerApps.value = PeerApps(
-            name = SyncPrefs.peerName(app),
-            installed = SyncPrefs.peerInstalled(app),
-            allowed = SyncPrefs.peerAllowed(app),
-            pending = SyncPrefs.pendingRemote(app),
-        )
-    }
-
-    private fun onPeerApps(name: String, msg: JSONObject) {
-        fun set(key: String) = msg.optJSONArray(key)?.let { a -> (0 until a.length()).map { a.getString(it) }.toSet() } ?: emptySet()
-        val installed = set("installed")
-        val allowed = set("allowed")
-        SyncPrefs.setPeerName(app, name)
-        SyncPrefs.setPeerApps(app, installed, allowed)
-        // Drop queued requests the peer has now applied.
-        val pending = SyncPrefs.pendingRemote(app).filterNot { (pkg, on) -> (pkg in allowed) == on || pkg !in installed }
-        SyncPrefs.setPendingRemote(app, pending)
-        _peerApps.value = PeerApps(name, installed, allowed, pending)
+    private fun onPeerApps(id: String, msg: JSONObject) {
+        val installed = msg.optJSONArray("installed").strings()
+        val allowed = msg.optJSONArray("allowed").strings()
+        val blocksUs = myId in msg.optJSONArray("off").strings()
+        val wasBlocking = _peers.value[id]?.blocksUs == true
+        updatePeer(id) { p ->
+            p.copy(
+                installed = installed,
+                allowed = allowed,
+                blocksUs = blocksUs,
+                tablet = msg.optBoolean("tablet"),
+                account = msg.optString("account").takeIf { !msg.isNull("account") && it.isNotEmpty() },
+                // Drop queued requests it has now applied.
+                pending = p.pending.filterNot { (pkg, on) -> (pkg in allowed) == on || pkg !in installed },
+            )
+        }
+        when {
+            blocksUs && !wasBlocking -> Mirror.removeFrom(app, id)
+            // Turned back on over there: swap fresh state.
+            !blocksUs && wasBlocking -> sendHello(reply = false, to = id)
+        }
     }
 
     private fun onRemoteAllow(msg: JSONObject) {
@@ -253,11 +508,24 @@ object SyncEngine {
         resync() // pushes current notifications for that app + confirms via "apps"
     }
 
-    private fun sendHello(reply: Boolean) = send(JSONObject().put("t", "hello").put("reply", reply))
+    private fun sendHello(reply: Boolean, to: String? = null) {
+        val payload = JSONObject().put("t", "hello").put("reply", reply)
+        if (to == null) send(payload) else sendTo(to, payload)
+    }
 
-    private fun sendSnapshot() {
+    /** First contact with a device found on this network: we don't know its id yet, only its address. */
+    private fun helloAt(host: InetAddress, port: Int) = sender.execute {
+        val c = crypto ?: return@execute
+        val frame = c.seal(stamp(JSONObject().put("t", "hello").put("reply", false), to = null).toString().toByteArray())
+        runCatching { write(host, port, frame) }.onFailure { Log.w(TAG, "hello to $host failed", it) }
+    }
+
+    private fun sendSnapshot(to: String?) {
         val items = MirrorListenerService.instance?.snapshot() ?: return
-        send(JSONObject().put("t", "sync").put("items", JSONArray(items)))
+        // Each device gets only the apps routed to it.
+        fun snapshotFor(id: String) = JSONArray(items.filter { routeIncludes(it.optString("pkg"), id) })
+        if (to != null) sendTo(to, JSONObject().put("t", "sync").put("items", snapshotFor(to)))
+        else syncTargets().forEach { id -> sendTo(id, JSONObject().put("t", "sync").put("items", snapshotFor(id))) }
     }
 
     // -------------------------------------------------------------- receiving
@@ -288,9 +556,37 @@ object SyncEngine {
         }
     }
 
-    private fun onMessage(msg: JSONObject, from: InetAddress) {
+    @Volatile private var lastHelloAt = 0L
+
+    /**
+     * The relay (re)connected: swap fresh state with the devices that aren't on this network. They
+     * connect at about the same time, so wait a moment and skip it if one already said hello (each
+     * hello costs a full snapshot of quota).
+     */
+    private fun helloViaRelay() {
+        scope.launch {
+            delay((500L..2500L).random())
+            val links = _status.value.links
+            val elsewhere = CloudSync.state.value.members.keys.any { it != myId && links[it]?.host == null }
+            if (elsewhere && System.currentTimeMillis() - lastHelloAt > 10_000) sendHello(reply = false)
+        }
+    }
+
+    /** A sealed frame that came through the internet relay. */
+    private fun onCloudFrame(frame: ByteArray) = io.execute {
+        val plain = crypto?.open(frame) ?: run {
+            Log.w(TAG, "Dropped relayed frame: bad key")
+            return@execute
+        }
+        val msg = runCatching { JSONObject(String(plain)) }.getOrNull() ?: return@execute
+        onMessage(msg, from = null)
+    }
+
+    /** [from] is the sender's LAN address, or null when it came through the internet relay. */
+    private fun onMessage(msg: JSONObject, from: InetAddress?) {
         val senderId = msg.optString("from")
         if (senderId.isEmpty() || senderId == myId) return
+        msg.optString("to").let { if (it.isNotEmpty() && it != myId) return }
         if (abs(System.currentTimeMillis() - msg.optLong("ts")) > MAX_CLOCK_SKEW_MS) {
             Log.w(TAG, "Dropped stale/replayed message")
             return
@@ -301,48 +597,89 @@ object SyncEngine {
             seenMessageIds[id] = Unit
         }
 
-        val peerName = msg.optString("name", "Peer")
+        val now = System.currentTimeMillis()
+        val name = msg.optString("name", "Device")
         _status.update {
+            val l = it.links[senderId] ?: Link()
             it.copy(
-                peer = Peer(senderId, peerName, from, msg.optInt("port"), System.currentTimeMillis()),
-                lastEvent = "Connected to $peerName",
+                links = it.links + (senderId to if (from != null) l.copy(host = from, port = msg.optInt("port"), lanSeen = now) else l.copy(cloudSeen = now)),
+                lastEvent = if (from != null) "Connected to $name" else "Connected to $name via internet",
                 lastError = null,
             )
         }
+        // Persisting on every message would be wasteful: only when the name changes or a minute passed.
+        val known = _peers.value[senderId]
+        if (known == null || known.name != name || now - known.lastSeen > 60_000) {
+            updatePeer(senderId) { it.copy(name = name, lastSeen = now) }
+        }
+        // Reached a device on the LAN: once they're all reachable, stop scanning.
+        if (from != null) stopDiscoveryIfSettled()
 
-        when (msg.optString("t")) {
-            "hello" -> {
-                if (!msg.optBoolean("reply")) sendHello(reply = true)
-                sendSnapshot()
-                sendApps()
-                flushPending()
+        val t = msg.optString("t")
+        // Turned off here: only its name, on/off state, and the separately-consented sharing get through.
+        if (t !in CONTROL && !t.startsWith("share") && t != "shared" && _peers.value[senderId]?.enabled == false) return
+
+        when (t) {
+            "shareReq" -> {
+                _pendingShareRequests.update { it + (senderId to name) }
+                SharingNotice.postRequest(app, name)
             }
-            "apps" -> onPeerApps(peerName, msg)
+            "shareGrant" -> Sharing.markGranted(senderId, name)
+            "shareDeny" -> Sharing.markDenied(senderId)
+            // The device stopped sharing with us, or we asked it to stop sending.
+            "shareStop" -> Sharing.markStopped(senderId)
+            // The viewer cancelled: stop sharing with it.
+            "shareCancel" -> {
+                setShared(senderId, false)
+                refreshSharingNotice()
+            }
+            "shared" -> Sharing.add(senderId, name, msg)
+            "hello" -> {
+                lastHelloAt = now
+                if (!msg.optBoolean("reply")) sendHello(reply = true, to = senderId)
+                sendSnapshot(to = senderId)
+                sendApps(to = senderId)
+                flushPending(senderId)
+            }
+            "apps" -> onPeerApps(senderId, msg)
             "allow" -> onRemoteAllow(msg)
-            "post" -> Mirror.post(app, msg, silent = false)
-            "remove" -> Mirror.cancel(app, msg.optString("key"))
-            "detach" -> Mirror.detach(app, msg.optString("key"))
-            "sync" -> Mirror.replaceAll(app, (msg.optJSONArray("items") ?: JSONArray()).also { items ->
-                // Items inside a snapshot don't carry the sender's name like single posts do.
-                for (i in 0 until items.length()) items.optJSONObject(i)?.put("name", peerName)
-            })
+            "post" -> {
+                localize(msg, senderId)
+                History.record(app, History.Direction.Received, senderId, name, msg)
+                Mirror.post(app, msg, silent = false)
+            }
+            "remove" -> Mirror.cancel(app, Mirror.localKey(senderId, msg.optString("key")))
+            "detach" -> Mirror.detach(app, Mirror.localKey(senderId, msg.optString("key")))
+            "sync" -> {
+                val items = msg.optJSONArray("items") ?: JSONArray()
+                for (i in 0 until items.length()) items.optJSONObject(i)?.let { item ->
+                    // Items inside a snapshot don't carry the sender's name like single posts do.
+                    localize(item, senderId).put("name", name)
+                    History.record(app, History.Direction.Received, senderId, name, item)
+                }
+                Mirror.replaceAll(app, senderId, items)
+            }
             "dismiss" -> MirrorListenerService.instance?.dismissOriginal(msg.optString("key"))
-            "test" -> Mirror.postTest(app, peerName)
-            "reply" -> onReply(msg)
+            "test" -> Mirror.postTest(app, name)
+            "reply" -> onReply(senderId, msg)
             "media" -> MirrorListenerService.instance?.mediaCommand(msg.optString("key"), msg.optString("cmd"), msg.optLong("pos"))
             "replied" -> if (!msg.optBoolean("ok")) {
-                Mirror.showReply(app, msg.optString("key"), msg.optString("text"), failed = true)
+                Mirror.showReply(app, Mirror.localKey(senderId, msg.optString("key")), msg.optString("text"), failed = true)
             }
         }
     }
 
-    /** The peer's user replied to one of our chats from their mirror: send it through the real app here. */
-    private fun onReply(msg: JSONObject) {
+    /** Mirrors are keyed by origin device too: two devices can post notifications with the same key. */
+    private fun localize(m: JSONObject, origin: String): JSONObject =
+        m.put("key", Mirror.localKey(origin, m.optString("key"))).put("origin", origin)
+
+    /** Another device's user replied to one of our chats from their mirror: send it through the real app here. */
+    private fun onReply(senderId: String, msg: JSONObject) {
         val key = msg.optString("key")
         val text = msg.optString("text")
         val ok = key.isNotEmpty() && text.isNotBlank() &&
             MirrorListenerService.instance?.reply(key, text) == true
-        send(JSONObject().put("t", "replied").put("key", key).put("text", text).put("ok", ok))
+        sendTo(senderId, JSONObject().put("t", "replied").put("key", key).put("text", text).put("ok", ok))
     }
 
     // ------------------------------------------------------------- discovery
@@ -367,40 +704,71 @@ object SyncEngine {
         nsd!!.registerService(info, NsdManager.PROTOCOL_DNS_SD, listener)
     }
 
+    /**
+     * Starts mDNS scanning if it isn't already, and (re)arms the window after which it stops to save
+     * battery. Continuous scanning keeps the Wi-Fi radio busy, so once every device is reachable we
+     * stop (see [stopDiscoveryIfSettled]); we resume on the triggers that might bring a new one in.
+     */
     @Synchronized
-    private fun startDiscovery() {
-        val group = "ns-${crypto?.groupId ?: return}-"
-        val self = myServiceName
-        val listener = object : NsdManager.DiscoveryListener {
-            override fun onDiscoveryStarted(type: String) {}
-            override fun onDiscoveryStopped(type: String) {}
-            override fun onStartDiscoveryFailed(type: String, code: Int) {
-                _status.update { it.copy(lastError = "mDNS discovery failed ($code)") }
-            }
-            override fun onStopDiscoveryFailed(type: String, code: Int) {}
-            override fun onServiceLost(info: NsdServiceInfo) {
-                // Forget it so that a re-announcement (e.g. after the peer restarts) gets resolved again.
-                synchronized(this@SyncEngine) {
-                    resolving.remove(info.serviceName)?.let { runCatching { nsd?.unregisterServiceInfoCallback(it) } }
+    private fun ensureDiscovery() {
+        if (discovery == null) {
+            val group = "ns-${crypto?.groupId ?: return}-"
+            val self = myServiceName
+            val listener = object : NsdManager.DiscoveryListener {
+                override fun onDiscoveryStarted(type: String) {}
+                override fun onDiscoveryStopped(type: String) {}
+                override fun onStartDiscoveryFailed(type: String, code: Int) {
+                    _status.update { it.copy(lastError = "mDNS discovery failed ($code)") }
+                }
+                override fun onStopDiscoveryFailed(type: String, code: Int) {}
+                override fun onServiceLost(info: NsdServiceInfo) {
+                    // Forget it so that a re-announcement (e.g. after the device restarts) gets resolved again.
+                    synchronized(this@SyncEngine) {
+                        resolving.remove(info.serviceName)?.let { runCatching { nsd?.unregisterServiceInfoCallback(it) } }
+                        lanAddresses.remove(info.serviceName)
+                    }
+                }
+                override fun onServiceFound(info: NsdServiceInfo) {
+                    // The system may append " (2)" etc. on name conflicts, so match on prefix.
+                    val name = info.serviceName
+                    if (name.startsWith(group) && !name.startsWith(self)) resolve(info)
                 }
             }
-            override fun onServiceFound(info: NsdServiceInfo) {
-                // The system may append " (2)" etc. on name conflicts, so match on prefix.
-                val name = info.serviceName
-                if (name.startsWith(group) && !name.startsWith(self)) resolve(info)
-            }
+            discovery = listener
+            nsd?.discoverServices(SERVICE_TYPE, NsdManager.PROTOCOL_DNS_SD, listener)
         }
-        discovery = listener
-        nsd?.discoverServices(SERVICE_TYPE, NsdManager.PROTOCOL_DNS_SD, listener)
+        discoveryStop?.cancel(false)
+        discoveryStop = timeouts.schedule({ synchronized(this@SyncEngine) { stopDiscovery() } }, DISCOVERY_WINDOW_MS, TimeUnit.MILLISECONDS)
     }
 
     @Synchronized
     private fun stopDiscovery() {
+        discoveryStop?.cancel(false)
+        discoveryStop = null
         discovery?.let { runCatching { nsd?.stopServiceDiscovery(it) } }
         discovery = null
         resolving.values.forEach { runCatching { nsd?.unregisterServiceInfoCallback(it) } }
         resolving.clear()
+        lanAddresses.clear()
     }
+
+    /** Stop scanning once every device we sync with is reachable on this network — nothing left to find. */
+    @Synchronized
+    private fun stopDiscoveryIfSettled() {
+        val enabled = _peers.value.values.filter { it.active }
+        if (enabled.isNotEmpty() && enabled.all { _status.value.links[it.id]?.host != null }) stopDiscovery()
+    }
+
+    /** Fresh scan (new window): the network changed or the app came to the foreground. */
+    @Synchronized
+    private fun rediscover() {
+        if (!_status.value.running) return
+        stopDiscovery()
+        ensureDiscovery()
+    }
+
+    /** The app is on screen: make sure we're looking for devices again (cheap if already scanning). */
+    fun wake() = io.execute { synchronized(this@SyncEngine) { if (_status.value.running && discovery == null) ensureDiscovery() } }
 
     @Synchronized
     private fun resolve(info: NsdServiceInfo) {
@@ -412,7 +780,7 @@ object SyncEngine {
             override fun onServiceUpdated(si: NsdServiceInfo) {
                 val host = si.hostAddresses.firstOrNull { it is Inet4Address }
                     ?: si.hostAddresses.firstOrNull() ?: return
-                onPeerAddress(si.serviceName, host, si.port)
+                onDeviceAddress(si.serviceName, host, si.port)
             }
             override fun onServiceLost() {}
             override fun onServiceInfoCallbackUnregistered() {}
@@ -421,35 +789,40 @@ object SyncEngine {
         nsd?.registerServiceInfoCallback(info, io, cb)
     }
 
-    private fun onPeerAddress(serviceName: String, host: InetAddress, port: Int) {
-        val prev = _status.value.peer
-        if (prev != null && prev.host == host && prev.port == port) return
-        _status.update {
-            it.copy(
-                peer = Peer(prev?.id ?: "", prev?.name ?: serviceName, host, port, prev?.lastSeen ?: 0L),
-                lastEvent = "Found paired device at ${host.hostAddress}",
-            )
+    /** A device of our group showed up on this network. Its reply to our hello tells us who it is. */
+    private fun onDeviceAddress(serviceName: String, host: InetAddress, port: Int) {
+        synchronized(this) {
+            if (lanAddresses[serviceName] == host to port) return
+            lanAddresses[serviceName] = host to port
         }
-        sendHello(reply = false)
+        _status.update { it.copy(lastEvent = "Found a device at ${host.hostAddress}") }
+        helloAt(host, port)
     }
 
-    /** Re-run discovery whenever the device joins a (new) network. */
+    /** Tells [CloudSync] whether the current default network is Wi-Fi, for automatic internet sync. */
+    private fun reportWifi() {
+        val cm = app.getSystemService(ConnectivityManager::class.java)
+        val caps = cm.getNetworkCapabilities(cm.activeNetwork)
+        CloudSync.setOnWifi(caps?.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) == true)
+    }
+
+    /** Re-run discovery whenever the device joins a (new) network, and track Wi-Fi for auto internet sync. */
     private fun watchNetwork() {
         val cm = app.getSystemService(ConnectivityManager::class.java)
         val cb = object : ConnectivityManager.NetworkCallback() {
             private var first = true
             override fun onAvailable(network: Network) {
                 if (first) { first = false; return }
-                io.execute {
-                    synchronized(this@SyncEngine) {
-                        if (!_status.value.running) return@execute
-                        stopDiscovery()
-                        startDiscovery()
-                    }
-                }
+                io.execute { rediscover() }
+            }
+            override fun onCapabilitiesChanged(network: Network, caps: NetworkCapabilities) {
+                CloudSync.setOnWifi(caps.hasTransport(NetworkCapabilities.TRANSPORT_WIFI))
             }
             override fun onLost(network: Network) {
-                _status.update { it.copy(peer = null, lastEvent = "Network lost") }
+                CloudSync.setOnWifi(false)
+                _status.update { s ->
+                    s.copy(links = s.links.mapValues { it.value.copy(host = null) }, lastEvent = "Network lost")
+                }
             }
         }
         networkCallback = cb

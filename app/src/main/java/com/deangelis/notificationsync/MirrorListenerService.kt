@@ -46,6 +46,8 @@ class MirrorListenerService : NotificationListenerService() {
     private val players = ConcurrentHashMap<String, Pair<MediaController, MediaController.Callback>>()
 
     override fun onNotificationPosted(sbn: StatusBarNotification) {
+        // Debug sharing (consented on the other side): stream every app's notifications, not just synced ones.
+        if (sbn.packageName != packageName) shareIfNeeded(sbn)
         if (!shouldMirror(sbn)) return
         SyncPrefs.markSeen(this, sbn.packageName)
         if (sbn.packageName !in SyncPrefs.allowed(this)) return
@@ -61,7 +63,30 @@ class MirrorListenerService : NotificationListenerService() {
                 if (sent[sbn.key] == hash) return@execute
                 sent[sbn.key] = hash
             }
-            SyncEngine.send(msg)
+            // Routed to only the devices chosen for this app (all of them by default).
+            SyncEngine.sendForApp(sbn.packageName, msg)
+            val targets = SyncPrefs.targetsFor(this, sbn.packageName)
+            // Logged whether or not a device was reachable, with where it went (or "Not delivered").
+            History.record(this, History.Direction.Sent, null, SyncEngine.recipientSummary(targets), msg)
+        }
+    }
+
+    /** While another device has been granted sharing, forward this notification to it, any app. */
+    private fun shareIfNeeded(sbn: StatusBarNotification) {
+        if (SyncPrefs.sharedWith(this).isEmpty()) return
+        if (sbn.notification.flags and Notification.FLAG_GROUP_SUMMARY != 0) return
+        worker.execute {
+            val e = sbn.notification.extras
+            val title = e.getCharSequence(Notification.EXTRA_TITLE)?.toString()
+            val text = e.getCharSequence(Notification.EXTRA_TEXT)?.toString()
+            if (title.isNullOrBlank() && text.isNullOrBlank()) return@execute
+            SyncEngine.shareNotification(
+                org.json.JSONObject()
+                    .put("pkg", sbn.packageName)
+                    .put("app", Mirror.appLabel(this, sbn.packageName))
+                    .put("title", title ?: "")
+                    .put("text", text ?: "")
+            )
         }
     }
 
@@ -100,7 +125,7 @@ class MirrorListenerService : NotificationListenerService() {
             // If the original can't be dismissed there (calls, players…), the peer sends it back.
             if (Mirror.isMirror(sbn) && sbn.tag != null && reason in USER_DISMISS_REASONS) {
                 if (Mirror.keepsOnDismiss(sbn)) Mirror.dismissedLocally(sbn.tag)
-                else SyncEngine.send(JSONObject().put("t", "dismiss").put("key", sbn.tag))
+                else SyncEngine.sendBack(sbn.tag, JSONObject().put("t", "dismiss"))
             }
             return
         }

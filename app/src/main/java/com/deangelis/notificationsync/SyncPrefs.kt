@@ -6,6 +6,7 @@ import android.content.SharedPreferences
 import android.content.pm.PackageManager
 import android.os.Build
 import android.provider.Settings
+import org.json.JSONObject
 import java.util.UUID
 
 /** Small wrapper around the app's SharedPreferences. */
@@ -21,13 +22,23 @@ object SyncPrefs {
     private const val KEY_REMOTE_VOLUME = "remote_volume"
     private const val KEY_KEEP_ON_DISMISS = "keep_on_dismiss"
     private const val KEY_SHOW_SYSTEM = "show_system_apps"
+    private const val KEY_CLOUD_SYNC = "cloud_sync"
+    private const val KEY_AUTO_CLOUD = "auto_cloud_sync"
+    private const val KEY_DEV_OPTIONS = "developer_options"
     private const val KEY_AI_STATUS = "ai_status"
     private const val KEY_ALLOWED = "allowed_packages"
     private const val KEY_SEEN = "seen_packages"
+    // Single-peer keys from 1.4 and earlier, removed on first read of [peers].
     private const val KEY_PEER_NAME = "peer_name"
     private const val KEY_PEER_INSTALLED = "peer_installed"
     private const val KEY_PEER_ALLOWED = "peer_allowed"
     private const val KEY_PENDING_REMOTE = "pending_remote_allow"
+    private const val KEY_PEERS = "peers"
+    private const val KEY_APP_LOCK = "app_lock"
+    private const val KEY_LOCK_DELAY = "lock_delay_min"
+    private const val KEY_HISTORY = "keep_history"
+    private const val KEY_SHARED_WITH = "shared_with"
+    private const val KEY_APP_TARGETS = "app_targets"
 
     private fun prefs(c: Context): SharedPreferences =
         c.applicationContext.getSharedPreferences(FILE, Context.MODE_PRIVATE)
@@ -95,6 +106,28 @@ object SyncPrefs {
         prefs(c).edit().putStringSet(KEY_ALLOWED, set).apply()
     }
 
+    /**
+     * Per-app routing: which devices an app's notifications are sent to. A package with no entry
+     * goes to every device (the default); an entry lists the only device ids it's sent to (an empty
+     * entry means none). Stored as "pkg|id1,id2"; '|' is safe since package names and the hex device
+     * ids never contain it (and, unlike a control char, it's valid inside SharedPreferences' XML).
+     */
+    fun appTargets(c: Context): Map<String, Set<String>> =
+        prefs(c).getStringSet(KEY_APP_TARGETS, emptySet())!!.mapNotNull {
+            val i = it.indexOf('|')
+            if (i < 0) null else it.substring(0, i) to it.substring(i + 1).split(",").filter { s -> s.isNotEmpty() }.toSet()
+        }.toMap()
+
+    /** The devices [pkg] syncs to, or null when it goes to all of them. */
+    fun targetsFor(c: Context, pkg: String): Set<String>? = appTargets(c)[pkg]
+
+    /** [ids] null removes the restriction (syncs to all); a set (even empty) pins it to those devices. */
+    fun setAppTarget(c: Context, pkg: String, ids: Set<String>?) {
+        val map = appTargets(c).toMutableMap()
+        if (ids == null) map.remove(pkg) else map[pkg] = ids
+        prefs(c).edit().putStringSet(KEY_APP_TARGETS, map.map { (p, s) -> "$p|${s.joinToString(",")}" }.toSet()).apply()
+    }
+
     /** Apps whose notifications stay on the other device when dismissed on one (default: cleared on both). */
     fun keepOnDismiss(c: Context): Set<String> = prefs(c).getStringSet(KEY_KEEP_ON_DISMISS, emptySet())!!.toSet()
 
@@ -112,32 +145,64 @@ object SyncPrefs {
         prefs(c).edit().putStringSet(KEY_SEEN, current + pkg).apply()
     }
 
-    // ---- what we know about the paired device (survives restarts / the peer being offline)
+    // ---- what we know about the other devices (survives restarts / them being offline)
 
-    fun peerName(c: Context): String? = prefs(c).getString(KEY_PEER_NAME, null)
-    fun peerInstalled(c: Context): Set<String> = prefs(c).getStringSet(KEY_PEER_INSTALLED, emptySet())!!.toSet()
-    fun peerAllowed(c: Context): Set<String> = prefs(c).getStringSet(KEY_PEER_ALLOWED, emptySet())!!.toSet()
-
-    fun setPeerName(c: Context, name: String) = prefs(c).edit().putString(KEY_PEER_NAME, name).apply()
-
-    fun setPeerApps(c: Context, installed: Set<String>, allowed: Set<String>) {
-        prefs(c).edit().putStringSet(KEY_PEER_INSTALLED, installed).putStringSet(KEY_PEER_ALLOWED, allowed).apply()
-    }
-
-    /** Remote toggles not yet confirmed by the peer: package -> desired state. */
-    fun pendingRemote(c: Context): Map<String, Boolean> =
-        prefs(c).getStringSet(KEY_PENDING_REMOTE, emptySet())!!.associate {
-            it.substringBeforeLast('=') to it.endsWith("=1")
+    /** Every device that has talked to us with our pairing code, as stored JSON (see [PeerInfo]). */
+    fun peers(c: Context): Map<String, PeerInfo> {
+        val p = prefs(c)
+        // 1.4 and earlier knew a single nameless peer: drop it, it introduces itself again on the next hello.
+        if (p.contains(KEY_PEER_NAME)) {
+            p.edit().remove(KEY_PEER_NAME).remove(KEY_PEER_INSTALLED).remove(KEY_PEER_ALLOWED).remove(KEY_PENDING_REMOTE).apply()
         }
-
-    fun setPendingRemote(c: Context, pending: Map<String, Boolean>) {
-        prefs(c).edit().putStringSet(KEY_PENDING_REMOTE, pending.map { (k, v) -> "$k=${if (v) 1 else 0}" }.toSet()).apply()
+        val json = runCatching { JSONObject(p.getString(KEY_PEERS, null) ?: return emptyMap()) }.getOrNull() ?: return emptyMap()
+        return json.keys().asSequence().mapNotNull { id -> json.optJSONObject(id)?.let { id to PeerInfo.fromJson(id, it) } }.toMap()
     }
 
-    /** Forget everything about the old peer when unpairing. */
-    fun clearPeer(c: Context) {
-        prefs(c).edit().remove(KEY_PEER_NAME).remove(KEY_PEER_INSTALLED).remove(KEY_PEER_ALLOWED).remove(KEY_PENDING_REMOTE).apply()
+    fun setPeers(c: Context, peers: Map<String, PeerInfo>) {
+        val json = JSONObject()
+        peers.forEach { (id, info) -> json.put(id, info.toJson()) }
+        prefs(c).edit().putString(KEY_PEERS, json.toString()).apply()
     }
+
+    /** Forget every other device when unpairing. */
+    fun clearPeers(c: Context) = prefs(c).edit().remove(KEY_PEERS).apply()
+
+    /** Ask for fingerprint, face or the screen lock before showing the app. */
+    fun appLock(c: Context): Boolean = prefs(c).getBoolean(KEY_APP_LOCK, false)
+    fun setAppLock(c: Context, v: Boolean) = prefs(c).edit().putBoolean(KEY_APP_LOCK, v).apply()
+
+    /** How long after leaving the app it locks: 0 = immediately, else minutes. */
+    fun lockDelayMin(c: Context): Int = prefs(c).getInt(KEY_LOCK_DELAY, 0)
+    fun setLockDelayMin(c: Context, m: Int) = prefs(c).edit().putInt(KEY_LOCK_DELAY, m).apply()
+    fun lockDelayMs(c: Context): Long = lockDelayMin(c) * 60_000L
+
+    /** Keep a local list of synced notifications (the History tab). */
+    fun keepHistory(c: Context): Boolean = prefs(c).getBoolean(KEY_HISTORY, true)
+    fun setKeepHistory(c: Context, v: Boolean) = prefs(c).edit().putBoolean(KEY_HISTORY, v).apply()
+
+    /**
+     * Devices this one is actively sharing ALL its notifications with (debug "Notification access").
+     * Only ever added after the user here grants a request with biometric auth; removable any time.
+     */
+    fun sharedWith(c: Context): Set<String> = prefs(c).getStringSet(KEY_SHARED_WITH, emptySet())!!.toSet()
+
+    fun setSharedWith(c: Context, pkg: String, on: Boolean) {
+        val set = sharedWith(c).toMutableSet()
+        if (on) set.add(pkg) else set.remove(pkg)
+        prefs(c).edit().putStringSet(KEY_SHARED_WITH, set).apply()
+    }
+
+    /** Use the Firebase relay when the devices aren't on the same network (needs Google sign-in). */
+    fun cloudSync(c: Context): Boolean = prefs(c).getBoolean(KEY_CLOUD_SYNC, false)
+    fun setCloudSync(c: Context, v: Boolean) = prefs(c).edit().putBoolean(KEY_CLOUD_SYNC, v).apply()
+
+    /** Automatic internet sync: off while on Wi-Fi (LAN handles it), on when off Wi-Fi. Overrides [cloudSync]. */
+    fun autoCloud(c: Context): Boolean = prefs(c).getBoolean(KEY_AUTO_CLOUD, true)
+    fun setAutoCloud(c: Context, v: Boolean) = prefs(c).edit().putBoolean(KEY_AUTO_CLOUD, v).apply()
+
+    /** Unlocked by tapping the version 7 times, like Android's build number. */
+    fun devOptions(c: Context): Boolean = prefs(c).getBoolean(KEY_DEV_OPTIONS, false)
+    fun setDevOptions(c: Context, v: Boolean) = prefs(c).edit().putBoolean(KEY_DEV_OPTIONS, v).apply()
 
     fun showSystemApps(c: Context): Boolean = prefs(c).getBoolean(KEY_SHOW_SYSTEM, false)
     fun setShowSystemApps(c: Context, v: Boolean) = prefs(c).edit().putBoolean(KEY_SHOW_SYSTEM, v).apply()

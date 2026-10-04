@@ -1,0 +1,48 @@
+{
+  "project_info": {
+    "project_number": "320181755040",
+    "firebase_url": "https://notification-sync-2cce1a98-default-rtdb.europe-west1.firebasedatabase.app",
+    "project_id": "notification-sync-2cce1a98",
+    "storage_bucket": "notification-sync-2cce1a98.firebasestorage.app"
+  },
+  "client": [
+    {
+      "client_info": {
+        "mobilesdk_app_id": "1:320181755040:android:7ccd9b6007bd5a43b1fdc5",
+        "android_client_info": {
+          "package_name": "com.deangelis.notificationsync"
+        }
+      },
+      "oauth_client": [
+        {
+          "client_id": "320181755040-vbt8oha0avf4n1qfa6j8v8fu261240uk.apps.googleusercontent.com",
+          "client_type": 1,
+          "android_info": {
+            "package_name": "com.deangelis.notificationsync",
+            "certificate_hash": "3805788fc8e8ea33e97aefc4fae64eb7e45d6873"
+          }
+        },
+        {
+          "client_id": "320181755040-7tl1mt86nmjmjq7ub5q9usp7tpgsmi1l.apps.googleusercontent.com",
+          "client_type": 3
+        }
+      ],
+      "api_key": [
+        {
+          "current_key": "AIzaSyDelUhp-b8q0d513OMkSj_M61_R7m0vHrc"
+        }
+      ],
+      "services": {
+        "appinvite_service": {
+          "other_platform_oauth_client": [
+            {
+              "client_id": "320181755040-7tl1mt86nmjmjq7ub5q9usp7tpgsmi1l.apps.googleusercontent.com",
+              "client_type": 3
+            }
+          ]
+        }
+      }
+    }
+  ],
+  "configuration_version": "1"
+}

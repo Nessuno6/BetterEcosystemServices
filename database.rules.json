@@ -1,0 +1,56 @@
+{
+  "rules": {
+    // Each Google account only sees its own devices' message rooms.
+    // Message contents are sealed with the pairing code before they get here.
+    "users": {
+      "$uid": {
+        ".read": "auth != null && auth.uid === $uid",
+        ".write": "auth != null && auth.uid === $uid",
+        "rooms": {
+          "$room": {
+            // 1.4 and earlier: one shared mailbox (only works for two devices).
+            "msgs": {
+              ".indexOn": ["t"],
+              "$msg": {
+                ".validate": "newData.hasChildren(['f', 'd', 't']) && newData.child('d').isString() && newData.child('d').val().length < 4000000"
+              }
+            },
+            // 1.5: each device reads only its own inbox.
+            "inbox": {
+              "$device": {
+                ".indexOn": ["t"],
+                "$msg": {
+                  ".validate": "newData.hasChildren(['f', 'd', 't']) && newData.child('d').isString() && newData.child('d').val().length < 4000000"
+                }
+              }
+            },
+            "members": {
+              "$device": {
+                ".validate": "newData.hasChildren(['n', 't']) && newData.child('n').isString() && newData.child('n').val().length < 200"
+              }
+            }
+          }
+        }
+      }
+    },
+    // Which devices are online right now (for the "devices online" counter).
+    "presence": {
+      ".read": "auth != null",
+      "$uid": {
+        "$device": {
+          ".write": "auth != null && auth.uid === $uid"
+        }
+      }
+    },
+    // Estimated bytes downloaded per account per month (for the quota bar).
+    "usage": {
+      ".read": "auth != null",
+      "$month": {
+        "$uid": {
+          ".write": "auth != null && auth.uid === $uid",
+          ".validate": "newData.isNumber() && newData.val() >= 0"
+        }
+      }
+    }
+  }
+}

@@ -1,0 +1,382 @@
+package com.deangelis.notificationsync
+
+import android.app.Activity
+import android.content.Context
+import android.os.Handler
+import android.os.Looper
+import android.util.Base64
+import android.util.Log
+import androidx.credentials.ClearCredentialStateRequest
+import androidx.credentials.CredentialManager
+import androidx.credentials.CustomCredential
+import androidx.credentials.GetCredentialRequest
+import com.google.android.libraries.identity.googleid.GetSignInWithGoogleOption
+import com.google.android.libraries.identity.googleid.GoogleIdTokenCredential
+import com.google.firebase.Firebase
+import com.google.firebase.auth.GoogleAuthProvider
+import com.google.firebase.auth.auth
+import com.google.firebase.database.ChildEventListener
+import com.google.firebase.database.DataSnapshot
+import com.google.firebase.database.DatabaseError
+import com.google.firebase.database.DatabaseReference
+import com.google.firebase.database.Query
+import com.google.firebase.database.ServerValue
+import com.google.firebase.database.ValueEventListener
+import com.google.firebase.database.database
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.tasks.await
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
+import java.util.TimeZone
+import java.util.concurrent.atomic.AtomicLong
+
+/**
+ * Internet relay for when the devices can't reach each other on the local network. Messages go
+ * through the user's Firebase Realtime Database already sealed with the pairing key, so Firebase
+ * only ever stores ciphertext; each Google account can only read its own rooms (database.rules.json).
+ *
+ * Layout:
+ *   users/{uid}/rooms/{roomId}/members/{deviceId}      = { n: device name, t: serverTime of last connect }
+ *   users/{uid}/rooms/{roomId}/inbox/{deviceId}/{push} = { f: senderDeviceId, d: base64 frame, t: serverTime }
+ *   presence/{uid}/{deviceId}                          = serverTime, removed on disconnect
+ *
+ * Each device reads (and deletes) only its own inbox; a message for several devices is written
+ * into each of their inboxes in one update.
+ *   usage/{yyyy-MM}/{uid}                  = estimated bytes downloaded this month
+ */
+object CloudSync {
+    private const val TAG = "NsCloud" // Samsung already logs under "CloudSync"
+
+    /** Spark (free) plan limits for the Realtime Database. */
+    const val FREE_BYTES_PER_MONTH = 10L * 1024 * 1024 * 1024
+    const val FREE_CONNECTIONS = 100
+
+    /** Internet sync switches itself off at this much estimated traffic in a month, well before the free 10 GB. */
+    const val LIMIT_BYTES = 7_680L * 1024 * 1024 // 7.5 GB
+
+    /** Developer options password that lifts the limit for the signed-in account. */
+    private const val DEV_PASSWORD = "Giovanni"
+
+    /** Undelivered messages older than this are deleted; a fresh snapshot replaces them anyway. */
+    private const val MAX_AGE_MS = 24 * 60 * 60 * 1000L
+
+    /** Rough per-message protocol overhead on top of the payload, for the usage estimate. */
+    private const val OVERHEAD_BYTES = 300
+
+    /**
+     * Firebase bills far more than the raw payload we send: TLS framing, the JSON node's own keys,
+     * base64 inflation, presence/keepalive traffic, and listeners re-reading. Only relay traffic is
+     * ever counted (LAN notifications never reach here), and we scale what we count up by 500% to
+     * stay on the safe side of the free 10 GB.
+     */
+    private const val ESTIMATE_MULTIPLIER = 6
+
+    data class State(
+        val signedIn: Boolean = false,
+        val email: String? = null,
+        val enabled: Boolean = false,
+        val connected: Boolean = false,
+        /** Whole project, this month, estimated. */
+        val monthBytes: Long = 0,
+        /** Whole project, right now. */
+        val devicesOnline: Int = 0,
+        /** This account ignores [LIMIT_BYTES] (unlocked in developer options). */
+        val unlimited: Boolean = false,
+        /** Devices in our room (signed in with this account and paired with our code): id -> name. */
+        val members: Map<String, String> = emptyMap(),
+        /** Internet sync is driven automatically by whether we're on Wi-Fi. */
+        val auto: Boolean = true,
+        /** The device is currently on Wi-Fi (so, in auto mode, internet sync is off). */
+        val onWifi: Boolean = true,
+    ) {
+        val limitReached: Boolean get() = monthBytes >= LIMIT_BYTES
+        /** Over the limit and not unlocked: internet sync stays off until next month. */
+        val blocked: Boolean get() = limitReached && !unlimited
+    }
+
+    private val _state = MutableStateFlow(State())
+    val state: StateFlow<State> = _state
+
+    private lateinit var app: Context
+    private var crypto: Crypto? = null
+    private var deliver: ((ByteArray) -> Unit)? = null
+    private var onConnected: (() -> Unit)? = null
+    private val listeners = mutableListOf<Pair<Query, Any>>()
+    private var room: DatabaseReference? = null
+    private var member: DatabaseReference? = null
+    private var presence: DatabaseReference? = null
+
+    private val main = Handler(Looper.getMainLooper())
+    private val unreported = AtomicLong(0)
+
+    /** Current connectivity, kept up to date by [SyncEngine]'s network callback. Assume Wi-Fi until told. */
+    @Volatile private var onWifi = true
+
+    private val auth get() = Firebase.auth
+    private val db get() = Firebase.database
+
+    private val myId get() = SyncPrefs.deviceId(app)
+
+    // ------------------------------------------------------------- lifecycle
+
+    /**
+     * Starts listening for relayed messages. [deliver] gets each sealed frame from the other
+     * device; [onConnected] runs whenever the relay (re)connects, to exchange fresh state.
+     */
+    @Synchronized
+    fun start(ctx: Context, c: Crypto, deliver: (ByteArray) -> Unit, onConnected: () -> Unit) {
+        app = ctx.applicationContext
+        crypto = c
+        this.deliver = deliver
+        this.onConnected = onConnected
+        restart()
+    }
+
+    /**
+     * Internet sync is on when: in automatic mode, we're signed in and off Wi-Fi; otherwise the
+     * manual switch. Either way it's off once the monthly limit blocks it.
+     */
+    private fun effectiveEnabled(signedIn: Boolean): Boolean {
+        if (_state.value.blocked) return false
+        return if (SyncPrefs.autoCloud(app)) signedIn && !onWifi else SyncPrefs.cloudSync(app)
+    }
+
+    /** Connectivity changed: in automatic mode, flip internet sync to match (off on Wi-Fi, on off Wi-Fi). */
+    fun setOnWifi(wifi: Boolean) {
+        if (!::app.isInitialized) { onWifi = wifi; return }
+        if (onWifi == wifi) return
+        onWifi = wifi
+        _state.update { it.copy(onWifi = wifi) }
+        if (SyncPrefs.autoCloud(app)) main.post { restart() }
+    }
+
+    /** Turn automatic (Wi-Fi-driven) internet sync on or off. */
+    fun setAuto(ctx: Context, on: Boolean) {
+        SyncPrefs.setAutoCloud(ctx, on)
+        restart()
+    }
+
+    /** Re-applies sign-in / the on-off switch / connectivity. */
+    @Synchronized
+    fun restart() {
+        if (!::app.isInitialized) return
+        stop()
+        val user = auth.currentUser
+        val enabled = effectiveEnabled(user != null)
+        _state.update { it.copy(signedIn = user != null, email = user?.email, enabled = enabled, auto = SyncPrefs.autoCloud(app), onWifi = onWifi) }
+        if (user == null) return
+
+        // Quota and the developer unlock are watched whenever signed in, so the limit applies
+        // (and the Settings bars stay current) even while internet sync is off.
+        listen(db.getReference("usage").child(month()), object : ValueEventListener {
+            override fun onDataChange(s: DataSnapshot) {
+                val total = s.children.sumOf { it.getValue(Long::class.java) ?: 0L }
+                _state.update { it.copy(monthBytes = total) }
+                enforceLimit()
+            }
+            override fun onCancelled(e: DatabaseError) {}
+        })
+        listen(db.getReference("presence"), object : ValueEventListener {
+            override fun onDataChange(s: DataSnapshot) {
+                _state.update { it.copy(devicesOnline = s.children.sumOf { u -> u.childrenCount.toInt() }) }
+            }
+            override fun onCancelled(e: DatabaseError) {}
+        })
+        listen(db.getReference("users").child(user.uid).child("unlimited"), object : ValueEventListener {
+            override fun onDataChange(s: DataSnapshot) {
+                _state.update { it.copy(unlimited = s.getValue(Boolean::class.java) == true) }
+                enforceLimit()
+            }
+            override fun onCancelled(e: DatabaseError) {}
+        })
+
+        val c = crypto ?: return
+        if (!enabled) return
+
+        val roomRef = db.getReference("users").child(user.uid).child("rooms").child(c.roomId)
+        val inbox = roomRef.child("inbox").child(myId)
+        room = roomRef
+        member = roomRef.child("members").child(myId)
+        presence = db.getReference("presence").child(user.uid).child(myId)
+
+        listen(db.getReference(".info/connected"), object : ValueEventListener {
+            override fun onDataChange(s: DataSnapshot) {
+                val connected = s.getValue(Boolean::class.java) == true
+                _state.update { it.copy(connected = connected) }
+                if (connected) {
+                    presence?.onDisconnect()?.removeValue()
+                    presence?.setValue(ServerValue.TIMESTAMP)
+                    member?.setValue(mapOf("n" to SyncPrefs.deviceName(app), "t" to ServerValue.TIMESTAMP))
+                    onConnected?.invoke()
+                }
+            }
+            override fun onCancelled(e: DatabaseError) {}
+        })
+
+        listen(roomRef.child("members"), object : ValueEventListener {
+            override fun onDataChange(s: DataSnapshot) {
+                val members = s.children.mapNotNull { m -> m.key?.let { it to (m.child("n").getValue(String::class.java) ?: "Device") } }.toMap()
+                _state.update { it.copy(members = members) }
+            }
+            override fun onCancelled(e: DatabaseError) {}
+        })
+
+        // Drop anything that waited too long (the receiver gets a fresh snapshot instead).
+        inbox.orderByChild("t").endAt((System.currentTimeMillis() - MAX_AGE_MS).toDouble()).get()
+            .addOnSuccessListener { old -> old.children.forEach { it.ref.removeValue() } }
+
+        listen(inbox, object : ChildEventListener {
+            override fun onChildAdded(s: DataSnapshot, previous: String?) {
+                val data = s.child("d").getValue(String::class.java)
+                s.ref.removeValue()
+                if (data == null) return
+                count((data.length + OVERHEAD_BYTES) * ESTIMATE_MULTIPLIER)
+                runCatching { Base64.decode(data, Base64.NO_WRAP) }.getOrNull()?.let { deliver?.invoke(it) }
+            }
+            override fun onChildChanged(s: DataSnapshot, previous: String?) {}
+            override fun onChildRemoved(s: DataSnapshot) {}
+            override fun onChildMoved(s: DataSnapshot, previous: String?) {}
+            override fun onCancelled(e: DatabaseError) {
+                Log.w(TAG, "room listener cancelled: ${e.message}")
+            }
+        })
+
+    }
+
+    /** Over the monthly limit and not unlocked: switch internet sync off. */
+    private fun enforceLimit() {
+        if (_state.value.blocked && _state.value.enabled) {
+            Log.i(TAG, "estimated traffic reached ${LIMIT_BYTES / (1024 * 1024)} MB: turning internet sync off")
+            if (!SyncPrefs.autoCloud(app)) SyncPrefs.setCloudSync(app, false)
+            main.post { restart() } // not from inside a listener callback
+        }
+    }
+
+    /** The Settings switch. Returns false (and stays off) while the monthly limit blocks it. */
+    fun setEnabled(ctx: Context, on: Boolean): Boolean {
+        if (on && _state.value.blocked) return false
+        SyncPrefs.setCloudSync(ctx, on)
+        restart()
+        return true
+    }
+
+    // ------------------------------------------------------- developer unlock
+
+    /** Lifts the monthly limit for the signed-in account (all its devices). False if the password is wrong. */
+    fun unlock(password: String): Boolean {
+        val uid = auth.currentUser?.uid ?: return false
+        if (password != DEV_PASSWORD) return false
+        db.getReference("users").child(uid).child("unlimited").setValue(true)
+        return true
+    }
+
+    fun relock() {
+        val uid = auth.currentUser?.uid ?: return
+        db.getReference("users").child(uid).child("unlimited").removeValue()
+    }
+
+    @Synchronized
+    fun stop() {
+        listeners.forEach { (q, l) ->
+            when (l) {
+                is ValueEventListener -> q.removeEventListener(l)
+                is ChildEventListener -> q.removeEventListener(l)
+            }
+        }
+        listeners.clear()
+        presence?.removeValue()
+        presence = null
+        member = null
+        room = null
+        flushUsage()
+        _state.update { it.copy(connected = false, members = emptyMap()) }
+    }
+
+    private fun listen(q: Query, l: ValueEventListener) {
+        q.addValueEventListener(l)
+        listeners += q to l
+    }
+
+    private fun listen(q: Query, l: ChildEventListener) {
+        q.addChildEventListener(l)
+        listeners += q to l
+    }
+
+    // --------------------------------------------------------------- sending
+
+    /**
+     * Queues a sealed frame for the devices [to]; false if the relay isn't set up or there's no
+     * one to send to. Firebase retries while offline.
+     */
+    fun send(frame: ByteArray, to: Collection<String>): Boolean {
+        val r = room ?: return false
+        val targets = to.filter { it != myId }
+        if (targets.isEmpty()) return false
+        val data = Base64.encodeToString(frame, Base64.NO_WRAP)
+        val msg = mapOf("f" to myId, "d" to data, "t" to ServerValue.TIMESTAMP)
+        val updates = targets.associate { id -> "inbox/$id/${r.push().key}" to msg }
+        r.updateChildren(updates).addOnFailureListener { Log.w(TAG, "relay: send failed", it) }
+        return true
+    }
+
+    /** A forgotten device leaves the room list; it rejoins by itself if it still has the code and connects again. */
+    fun forget(id: String) {
+        room?.child("members")?.child(id)?.removeValue()
+        room?.child("inbox")?.child(id)?.removeValue()
+    }
+
+    // ----------------------------------------------------------------- usage
+
+    private fun count(bytes: Int) {
+        unreported.addAndGet(bytes.toLong())
+        // Batch the counter writes: one every 30 s at most.
+        main.removeCallbacks(flushTask)
+        main.postDelayed(flushTask, 30_000)
+    }
+
+    private val flushTask = Runnable { flushUsage() }
+
+    private fun flushUsage() {
+        val uid = auth.currentUser?.uid ?: return
+        val bytes = unreported.getAndSet(0)
+        if (bytes <= 0) return
+        db.getReference("usage").child(month()).child(uid).setValue(ServerValue.increment(bytes))
+            .addOnFailureListener { Log.w(TAG, "usage: write failed", it) }
+    }
+
+    private fun month(): String =
+        SimpleDateFormat("yyyy-MM", Locale.US).apply { timeZone = TimeZone.getTimeZone("UTC") }.format(Date())
+
+    // --------------------------------------------------------------- account
+
+    /** Google account picker → Firebase sign-in. Returns an error message, or null on success. */
+    suspend fun signIn(activity: Activity): String? = try {
+        val option = GetSignInWithGoogleOption.Builder(activity.getString(R.string.default_web_client_id)).build()
+        val request = GetCredentialRequest.Builder().addCredentialOption(option).build()
+        val credential = CredentialManager.create(activity).getCredential(activity, request).credential
+        if (credential is CustomCredential && credential.type == GoogleIdTokenCredential.TYPE_GOOGLE_ID_TOKEN_CREDENTIAL) {
+            val idToken = GoogleIdTokenCredential.createFrom(credential.data).idToken
+            auth.signInWithCredential(GoogleAuthProvider.getCredential(idToken, null)).await()
+            SyncPrefs.setCloudSync(activity, true)
+            restart()
+            null
+        } else {
+            "Unexpected sign-in response"
+        }
+    } catch (e: androidx.credentials.exceptions.GetCredentialCancellationException) {
+        null
+    } catch (e: Exception) {
+        Log.w(TAG, "sign-in failed", e)
+        e.message ?: "Sign-in failed"
+    }
+
+    suspend fun signOut(ctx: Context) {
+        stop()
+        auth.signOut()
+        runCatching { CredentialManager.create(ctx).clearCredentialState(ClearCredentialStateRequest()) }
+        _state.update { State() }
+    }
+}

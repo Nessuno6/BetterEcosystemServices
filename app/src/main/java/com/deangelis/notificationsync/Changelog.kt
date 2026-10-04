@@ -1,0 +1,87 @@
+package com.deangelis.notificationsync
+
+/** What changed in each release, newest first. Shown when the version row in Settings is tapped. */
+object Changelog {
+    data class Release(val version: String, val changes: List<String>)
+
+    val releases = listOf(
+        Release(
+            "1.8",
+            listOf(
+                "Fixed: playing music or a video on one device no longer pulls your Galaxy Buds over to the device showing its synced player",
+                "Synced players always show the device that's actually playing as the output, even with remote volume control turned off",
+            ),
+        ),
+        Release(
+            "1.7",
+            listOf(
+                "Adaptive layouts: a side navigation rail on tablets, unfolded foldables and desktop mode; the bottom bar on phones",
+                "Resizes smoothly when you rotate, fold or split the screen",
+            ),
+        ),
+        Release(
+            "1.6",
+            listOf(
+                "Automatic internet sync: off while you're on Wi-Fi, on when you leave it",
+                "Lower background battery use: device discovery pauses once your devices are connected",
+                "Subtle haptic feedback on taps, switches and tabs",
+                "General bug fixes",
+                "UX and UI polish",
+            ),
+        ),
+        Release(
+            "1.5",
+            listOf(
+                "Sync more than two devices: every device with your pairing code syncs with all the others",
+                "Devices tab: see which devices are connected and turn sync with each one on or off",
+                "Per-app routing: choose which devices each app's notifications sync to (e.g. one app only to a specific phone)",
+                "History tab: notifications received and sent in the last 30 days, searchable, saved only on this device",
+                "App lock: fingerprint, face or screen lock to open the app, with a choice of when it relocks",
+                "Choose your own pairing code, or let the app suggest a strong 32-character one",
+                "The pairing code is hidden until you tap the eye",
+                "Internet sync gives each device its own inbox (update the app on all your devices)",
+            ),
+        ),
+        Release(
+            "1.4",
+            listOf(
+                "Internet sync: when your devices aren't on the same Wi-Fi, notifications go through Firebase, still encrypted with your pairing code",
+                "Sign in with Google to turn on internet sync",
+                "Firebase quota in Settings: estimated traffic this month and devices online",
+                "Internet sync turns itself off at 7.5 GB of estimated traffic in a month",
+                "Changelog (you're reading it)",
+                "Icon-only bottom bar",
+                "Predictive back: swipe from the edge to preview the previous screen before letting go",
+            ),
+        ),
+        Release(
+            "1.3",
+            listOf(
+                "Music and video players are mirrored as real players: play, pause, skip and seek control the other device",
+                "Optional: volume buttons control the other device while its player is active",
+                "Per-app choice to keep a notification on the other device when you dismiss it",
+                "Show system apps in the app list",
+                "Every mirror says which device it came from",
+                "Mirrors of persistent notifications can be dismissed exactly like the original",
+                "Swiping away a group of mirrors now clears the originals too",
+            ),
+        ),
+        Release(
+            "1.1",
+            listOf(
+                "Persistent notifications split into categories (media, video, calls, navigation, downloads, workouts, timers, other), each with its own icon and channel",
+                "Live notifications stay live on the other device",
+                "Quick reply for messaging apps, with AI reply suggestions by Gemini Nano on supported devices",
+                "One UI bottom navigation and a Settings page",
+            ),
+        ),
+        Release(
+            "1.0",
+            listOf(
+                "Notifications from one device show up on the other over Wi-Fi",
+                "End-to-end encryption with a pairing code",
+                "Choose which apps to sync",
+            ),
+        ),
+    )
+}

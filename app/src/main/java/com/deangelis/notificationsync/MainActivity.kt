@@ -1,6 +1,7 @@
 package com.deangelis.notificationsync
 
 import android.Manifest
+import android.app.Activity
 import android.app.NotificationManager
 import android.content.ClipData
 import android.content.ClipDescription
@@ -13,14 +14,18 @@ import android.os.Build
 import android.os.Bundle
 import android.os.PersistableBundle
 import android.os.PowerManager
+import android.widget.Toast
 import android.provider.Settings
 import androidx.activity.ComponentActivity
-import androidx.activity.compose.BackHandler
+import androidx.activity.compose.PredictiveBackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.core.SeekableTransitionState
+import androidx.compose.animation.core.rememberTransition
+import androidx.compose.animation.scaleOut
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
@@ -36,9 +41,11 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -72,6 +79,11 @@ import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardCapitalization
+import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.text.input.PasswordVisualTransformation
+import androidx.compose.ui.text.input.VisualTransformation
+import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.core.content.ContextCompat
@@ -81,15 +93,18 @@ import com.deangelis.notificationsync.ui.BottomBarSpace
 import com.deangelis.notificationsync.ui.GroupDivider
 import com.deangelis.notificationsync.ui.LocalBottomBarInset
 import com.deangelis.notificationsync.ui.OneUiBottomBar
+import com.deangelis.notificationsync.ui.OneUiNavRail
 import com.deangelis.notificationsync.ui.OneUiTab
 import com.deangelis.notificationsync.ui.OneUiButton
 import com.deangelis.notificationsync.ui.OneUiCheckboxRow
 import com.deangelis.notificationsync.ui.OneUiDialog
+import com.deangelis.notificationsync.ui.OneUiProgressRow
 import com.deangelis.notificationsync.ui.OneUiGroup
 import com.deangelis.notificationsync.ui.OneUiIconButton
 import com.deangelis.notificationsync.ui.OneUiRow
 import com.deangelis.notificationsync.ui.OneUiScreen
 import com.deangelis.notificationsync.ui.OneUiSearchField
+import com.deangelis.notificationsync.ui.OneUiSegmented
 import com.deangelis.notificationsync.ui.OneUiSwitch
 import com.deangelis.notificationsync.ui.OneUiSwitchRow
 import com.deangelis.notificationsync.ui.OneUiTextAction
@@ -97,15 +112,20 @@ import com.deangelis.notificationsync.ui.OneUiTextField
 import com.deangelis.notificationsync.ui.StatusDot
 import com.deangelis.notificationsync.ui.footnote
 import com.deangelis.notificationsync.ui.groupShape
+import com.deangelis.notificationsync.ui.rememberTick
 import com.deangelis.notificationsync.ui.sectionHeader
 import com.deangelis.notificationsync.ui.theme.NotificationSyncTheme
 import com.deangelis.notificationsync.ui.theme.OneUi
 import com.google.mlkit.genai.common.FeatureStatus
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlin.coroutines.cancellation.CancellationException
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import android.text.format.DateUtils
 import java.text.DateFormat
+import java.util.Calendar
 import java.util.Date
 
 class MainActivity : ComponentActivity() {
@@ -115,10 +135,16 @@ class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
+        val lockOn = SyncPrefs.appLock(this)
+        if (!lockOn) AppLock.unlock()
+        // With the lock on, the recents preview mustn't show what's behind it.
+        setRecentsScreenshotEnabled(!lockOn)
         SyncEngine.start(this)
+        History.load(this)
         setContent {
             NotificationSyncTheme {
-                App(resumeTick.intValue)
+                val locked by AppLock.locked.collectAsState()
+                if (locked) LockScreen(resumeTick.intValue) else App(resumeTick.intValue)
             }
         }
     }
@@ -126,71 +152,350 @@ class MainActivity : ComponentActivity() {
     override fun onResume() {
         super.onResume()
         resumeTick.intValue++
+        SyncEngine.wake() // look for devices again while the app is on screen
+    }
+
+    override fun onStart() {
+        super.onStart()
+        if (SyncPrefs.appLock(this)) AppLock.onForeground(SyncPrefs.lockDelayMs(this))
+    }
+
+    override fun onStop() {
+        super.onStop()
+        if (isChangingConfigurations) return
+        if (SyncPrefs.appLock(this)) AppLock.onBackground(SyncPrefs.lockDelayMs(this))
+        // The hidden folder never survives the app leaving the screen.
+        Sharing.lockFolder()
+    }
+}
+
+/** Shown instead of the app while it's locked; asks for authentication as soon as it's on screen. */
+@Composable
+private fun LockScreen(tick: Int) {
+    val ctx = LocalContext.current
+    val c = OneUi.colors
+    fun prompt() {
+        // The fingerprint/face/screen lock was removed since: nothing left to check against.
+        if (!AppLock.available(ctx)) {
+            SyncPrefs.setAppLock(ctx, false)
+            (ctx as Activity).setRecentsScreenshotEnabled(true)
+            AppLock.unlock()
+            return
+        }
+        AppLock.authenticate(ctx as Activity, "Unlock Notification Sync") { ok -> if (ok) AppLock.unlock() }
+    }
+    LaunchedEffect(tick) { if (!AppLock.autoPrompted) prompt() }
+
+    Column(
+        Modifier
+            .fillMaxSize()
+            .background(c.background)
+            .padding(32.dp),
+        verticalArrangement = Arrangement.Center,
+        horizontalAlignment = Alignment.CenterHorizontally,
+    ) {
+        Image(
+            painterResource(if (isSystemInDarkTheme()) R.drawable.logo_dark else R.drawable.logo_light),
+            contentDescription = null,
+            modifier = Modifier.size(72.dp),
+        )
+        Spacer(Modifier.height(24.dp))
+        Text("Notification Sync is locked", style = MaterialTheme.typography.titleLarge, color = c.text)
+        Spacer(Modifier.height(8.dp))
+        Text(
+            "Use your fingerprint, face or screen lock to open it",
+            style = MaterialTheme.typography.bodyMedium,
+            color = c.textSecondary,
+            textAlign = TextAlign.Center,
+        )
+        Spacer(Modifier.height(32.dp))
+        OneUiButton("Unlock", onClick = ::prompt, modifier = Modifier.width(200.dp))
     }
 }
 
 /** Top-level destinations, reached from the bottom bar. Everything else is a detail screen. */
 private val Tabs = listOf(
     OneUiTab("main", "Sync", R.drawable.ic_stat_sync),
+    OneUiTab("history", "History", R.drawable.ic_history),
+    OneUiTab("devices", "Devices", R.drawable.ic_devices),
     OneUiTab("settings", "Settings", R.drawable.ic_settings),
 )
 
+/** Extra tab shown in the bottom bar once developer options are unlocked. */
+private val DeveloperTab = OneUiTab("developer", "Developer", R.drawable.ic_developer)
+
 @Composable
 private fun App(tick: Int) {
+    val ctx = LocalContext.current
     var screen by rememberSaveable { mutableStateOf("main") }
-    val topLevel = Tabs.any { it.key == screen }
-    BackHandler(enabled = screen != "main") { screen = "main" }
-    Box(Modifier.fillMaxSize()) {
-        CompositionLocalProvider(LocalBottomBarInset provides if (topLevel) BottomBarSpace else 0.dp) {
-            AnimatedContent(
-                targetState = screen,
-                transitionSpec = {
-                    val tabSwitch = Tabs.any { it.key == initialState } && Tabs.any { it.key == targetState }
-                    if (tabSwitch) {
-                        fadeIn() togetherWith fadeOut()
-                    } else {
-                        val forward = Tabs.none { it.key == targetState }
-                        (slideInHorizontally { w -> if (forward) w / 4 else -w / 4 } + fadeIn()) togetherWith
-                            (slideOutHorizontally { w -> if (forward) -w / 4 else w / 4 } + fadeOut())
+    // Developer options add their own tab to the pill while enabled.
+    var devOptions by remember { mutableStateOf(SyncPrefs.devOptions(ctx)) }
+    val tabs = remember(devOptions) { if (devOptions) Tabs + DeveloperTab else Tabs }
+    val topLevel = tabs.any { it.key == screen }
+    // Detail screens return to the tab (or screen) they were opened from.
+    fun parentOf(s: String) = when (s) {
+        "changelog" -> "settings"
+        "notifaccess" -> "developer"
+        "sharedfolder" -> "notifaccess"
+        else -> "main"
+    }
+
+    // Predictive back: the screen transition is driven by the back gesture's progress, so the
+    // current screen follows the finger and the previous one shows through; letting go commits it.
+    val seekable = remember { SeekableTransitionState(screen) }
+    val transition = rememberTransition(seekable, label = "screen")
+    val navScope = rememberCoroutineScope()
+    LaunchedEffect(screen) { seekable.animateTo(screen) }
+    // The hidden folder re-locks the moment you leave it, however you leave (back, gesture, tab).
+    LaunchedEffect(screen) { if (screen != "sharedfolder") Sharing.lockFolder() }
+    PredictiveBackHandler(enabled = screen != "main") { progress ->
+        val back = parentOf(screen)
+        try {
+            progress.collect { event -> seekable.seekTo(event.progress, targetState = back) }
+            screen = back
+        } catch (e: CancellationException) {
+            // Gesture cancelled. This coroutine is being cancelled too, so settle back from another
+            // scope: otherwise the transition stays half-way and the leftover screen eats touches.
+            navScope.launch { seekable.animateTo(screen) }
+            throw e
+        }
+    }
+
+    // The screen stack, shared by both layouts.
+    val screens: @Composable () -> Unit = {
+        transition.AnimatedContent(
+            transitionSpec = {
+                val tabSwitch = tabs.any { it.key == initialState } && tabs.any { it.key == targetState }
+                when {
+                    tabSwitch -> fadeIn() togetherWith fadeOut()
+                    // Going deeper: the new screen slides in from the right.
+                    parentOf(targetState) == initialState && targetState != initialState ->
+                        (slideInHorizontally { w -> w / 4 } + fadeIn()) togetherWith
+                            (slideOutHorizontally { w -> -w / 4 } + fadeOut())
+                    // Going back, like One UI: the current screen stays opaque and on top while it
+                    // shrinks and slides right; the previous one is revealed behind it.
+                    else ->
+                        ((slideInHorizontally { w -> -w / 8 } + fadeIn(initialAlpha = 0.6f)) togetherWith
+                            (slideOutHorizontally { w -> w / 3 } + scaleOut(targetScale = 0.9f)))
+                            .apply { targetContentZIndex = -1f }
+                }
+            },
+        ) { s ->
+            when (s) {
+                "apps" -> AppsScreen(onBack = { screen = "main" })
+                "persistent" -> PersistentScreen(tick, onBack = { screen = "main" })
+                "settings" -> SettingsScreen(
+                    tick,
+                    devOptions = devOptions,
+                    onOpenChangelog = { screen = "changelog" },
+                    onDevOptionsEnabled = { devOptions = true },
+                )
+                "changelog" -> ChangelogScreen(onBack = { screen = "settings" })
+                "developer" -> DeveloperScreen(
+                    onOpenNotifAccess = { screen = "notifaccess" },
+                    onDisable = { devOptions = false; screen = "settings" },
+                )
+                "notifaccess" -> NotifAccessScreen(onBack = { screen = "developer" }, onOpenFolder = { screen = "sharedfolder" })
+                "sharedfolder" -> SharedFolderScreen(onBack = { screen = "notifaccess" })
+                "history" -> HistoryScreen()
+                "devices" -> DevicesScreen(onOpenPairing = { screen = "main" })
+                else -> MainScreen(
+                    tick,
+                    onOpenApps = { screen = "apps" },
+                    onOpenPersistent = { screen = "persistent" },
+                    onOpenDevices = { screen = "devices" },
+                )
+            }
+        }
+    }
+
+    // Adaptive navigation: a floating bottom pill on phones (and folded/compact windows), a side
+    // rail on wide screens — tablets, unfolded foldables, desktop/DeX, landscape.
+    BoxWithConstraints(Modifier.fillMaxSize()) {
+        val wide = maxWidth >= 840.dp
+        CompositionLocalProvider(LocalBottomBarInset provides if (topLevel && !wide) BottomBarSpace else 0.dp) {
+            if (wide) {
+                Row(Modifier.fillMaxSize()) {
+                    AnimatedVisibility(
+                        visible = topLevel,
+                        enter = fadeIn() + slideInHorizontally { -it },
+                        exit = fadeOut() + slideOutHorizontally { -it },
+                    ) {
+                        OneUiNavRail(tabs, selected = screen, onSelect = { screen = it })
                     }
-                },
-                label = "screen",
-            ) { s ->
-                when (s) {
-                    "apps" -> AppsScreen(onBack = { screen = "main" })
-                    "persistent" -> PersistentScreen(tick, onBack = { screen = "main" })
-                    "settings" -> SettingsScreen(tick)
-                    else -> MainScreen(tick, onOpenApps = { screen = "apps" }, onOpenPersistent = { screen = "persistent" })
+                    Box(Modifier.weight(1f).fillMaxHeight()) { screens() }
+                }
+            } else {
+                Box(Modifier.fillMaxSize()) {
+                    screens()
+                    AnimatedVisibility(
+                        visible = topLevel,
+                        modifier = Modifier.align(Alignment.BottomCenter),
+                        enter = fadeIn() + slideInVertically { it },
+                        exit = fadeOut() + slideOutVertically { it },
+                    ) {
+                        OneUiBottomBar(tabs, selected = screen, onSelect = { screen = it })
+                    }
                 }
             }
         }
-        AnimatedVisibility(
-            visible = topLevel,
-            modifier = Modifier.align(Alignment.BottomCenter),
-            enter = fadeIn() + slideInVertically { it },
-            exit = fadeOut() + slideOutVertically { it },
-        ) {
-            OneUiBottomBar(Tabs, selected = screen, onSelect = { screen = it })
-        }
+    }
+
+    ShareRequestPrompt()
+}
+
+/** When another device asks to see all notifications here, prompt the user; granting needs biometric auth. */
+@Composable
+private fun ShareRequestPrompt() {
+    val ctx = LocalContext.current
+    val c = OneUi.colors
+    val requests by SyncEngine.pendingShareRequests.collectAsState()
+    val (id, name) = requests.entries.firstOrNull()?.toPair() ?: return
+
+    OneUiDialog(
+        title = "Share your notifications?",
+        confirmText = "Allow",
+        dismissText = "Deny",
+        onDismiss = { SyncEngine.denyShare(id) },
+        onConfirm = {
+            // Confirm it's really you before any notification leaves this device.
+            AppLock.authenticate(ctx as Activity, "Allow your devices to see your notifications") { ok ->
+                if (ok) SyncEngine.grantShare(id) else SyncEngine.denyShare(id)
+            }
+        },
+    ) {
+        Text(
+            "your other device wants to see all notifications on this device, including apps you haven't chosen to sync. " +
+                "This is meant for notification sharing.",
+            style = MaterialTheme.typography.bodyMedium,
+            color = c.text,
+        )
+        Spacer(Modifier.height(8.dp))
+        Text(
+            "While it's on, this device shows a notification that it's sharing, and you can stop it any time " +
+                "in Settings. Allowing needs your fingerprint, face or screen lock.",
+            style = MaterialTheme.typography.bodyMedium,
+            color = c.textSecondary,
+        )
     }
 }
 
 // ------------------------------------------------------------------ settings
 
 @Composable
-private fun SettingsScreen(tick: Int) {
+private fun SettingsScreen(tick: Int, devOptions: Boolean, onOpenChangelog: () -> Unit, onDevOptionsEnabled: () -> Unit) {
     val ctx = LocalContext.current
     val c = OneUi.colors
+    var versionTaps by remember { mutableIntStateOf(0) }
+    var lastVersionTap by remember { mutableStateOf(0L) }
+    var tapTimeout by remember { mutableStateOf<Job?>(null) }
+    val toast = remember { arrayOfNulls<Toast>(1) }
+    fun say(text: String) {
+        toast[0]?.cancel()
+        toast[0] = Toast.makeText(ctx, text, Toast.LENGTH_SHORT).also { it.show() }
+    }
     val version = remember {
         runCatching { ctx.packageManager.getPackageInfo(ctx.packageName, 0).versionName }.getOrNull() ?: "?"
     }
     var aiReplies by remember { mutableStateOf(SyncPrefs.aiReplies(ctx)) }
     var remoteVolume by remember { mutableStateOf(SyncPrefs.remoteVolume(ctx)) }
+    val cloud by CloudSync.state.collectAsState()
+    var signingIn by remember { mutableStateOf(false) }
+    var cloudError by remember { mutableStateOf<String?>(null) }
     val aiStatus by SmartReplies.status.collectAsState()
     val scope = rememberCoroutineScope()
     LaunchedEffect(tick) { SmartReplies.refreshStatus(ctx) }
+    var appLock by remember { mutableStateOf(SyncPrefs.appLock(ctx)) }
+    val lockAvailable = remember(tick) { AppLock.available(ctx) }
+    var lockDelay by remember { mutableIntStateOf(SyncPrefs.lockDelayMin(ctx)) }
+    var showLockDelay by remember { mutableStateOf(false) }
+    val peers by SyncEngine.peers.collectAsState()
+    // Devices this one is actively sharing all notifications with; observed so toggling off updates at once.
+    val sharedWithIds by SyncEngine.sharedWith.collectAsState()
+    val sharingWith = remember(sharedWithIds, peers) {
+        sharedWithIds.map { id -> id to (peers[id]?.name ?: "Device") }
+    }
+
+    fun setAppLock(on: Boolean) {
+        appLock = on
+        SyncPrefs.setAppLock(ctx, on)
+        (ctx as Activity).setRecentsScreenshotEnabled(!on)
+    }
+
+    if (showLockDelay) {
+        LockDelayDialog(
+            selected = lockDelay,
+            onPick = {
+                lockDelay = it
+                SyncPrefs.setLockDelayMin(ctx, it)
+            },
+            onDismiss = { showLockDelay = false },
+        )
+    }
 
     OneUiScreen(title = "Settings") {
+        sectionHeader("Security")
+        item(key = "security") {
+            OneUiGroup {
+                OneUiRow(
+                    title = "App lock",
+                    summary = if (lockAvailable) "Ask for your fingerprint, face or screen lock to open Notification Sync"
+                    else "Set up a fingerprint, face or screen lock on this device first",
+                    enabled = lockAvailable || appLock,
+                    leading = { Icon(painterResource(R.drawable.ic_lock), null, tint = c.primary, modifier = Modifier.size(24.dp)) },
+                    onClick = {
+                        // Removed the screen lock since turning it on: let it go without a prompt.
+                        if (!lockAvailable) setAppLock(false)
+                        else AppLock.authenticate(ctx as Activity, if (appLock) "Turn off app lock" else "Turn on app lock") { ok ->
+                            if (ok) setAppLock(!appLock)
+                        }
+                    },
+                    trailing = { OneUiSwitch(appLock) },
+                )
+                if (appLock) {
+                    GroupDivider()
+                    OneUiRow(
+                        title = "Lock automatically",
+                        summary = lockDelayLabel(lockDelay),
+                        onClick = { showLockDelay = true },
+                        trailing = {
+                            Icon(painterResource(R.drawable.ic_chevron), null, tint = c.textSecondary, modifier = Modifier.size(20.dp))
+                        },
+                    )
+                }
+            }
+        }
+        footnote(
+            "Its preview is hidden in recent apps while locked. " +
+                "Notifications from your other devices keep showing as usual.",
+            key = "security-footer",
+        )
+
+        // Devices this one is sharing all notifications with (debug Notification access). Only the
+        // devices the user granted, each revocable here; shown only while at least one is active.
+        if (sharingWith.isNotEmpty()) {
+            sectionHeader("Notification sharing")
+            item(key = "sharing") {
+                OneUiGroup {
+                    sharingWith.forEachIndexed { i, (id, name) ->
+                        if (i > 1) GroupDivider()
+                        OneUiSwitchRow(
+                            title = "Your device",
+                            summary = "Seeing all notifications on this device",
+                            leading = { Icon(painterResource(R.drawable.ic_eye), null, tint = c.primary, modifier = Modifier.size(24.dp)) },
+                            checked = true,
+                            onCheckedChange = { SyncEngine.stopSharing(id) },
+                        )
+                    }
+                }
+            }
+            footnote(
+                "You allowed your devices to see all your notifications. Turn one off to stop " +
+                    "immediately. While any is on, this device shows an ongoing notification.",
+                key = "sharing-footer",
+            )
+        }
+
         // Replying from mirrored chats
         sectionHeader("Replies")
         item(key = "replies") {
@@ -243,6 +548,117 @@ private fun SettingsScreen(tick: Int) {
             key = "media-footer",
         )
 
+        // Internet relay through Firebase
+        sectionHeader("Internet sync")
+        item(key = "cloud") {
+            OneUiGroup {
+                if (!cloud.signedIn) {
+                    OneUiRow(
+                        title = if (signingIn) "Signing in…" else "Sign in with Google",
+                        titleColor = c.primary,
+                        summary = "Keep syncing when your devices are on different networks",
+                        enabled = !signingIn,
+                        onClick = {
+                            signingIn = true
+                            cloudError = null
+                            scope.launch {
+                                cloudError = CloudSync.signIn(ctx as Activity)
+                                signingIn = false
+                            }
+                        },
+                    )
+                    cloudError?.let {
+                        GroupDivider()
+                        OneUiRow(title = "Couldn't sign in", summary = it, summaryColor = c.error)
+                    }
+                } else {
+                    OneUiSwitchRow(
+                        title = "Automatic",
+                        summary = "Off while you're on Wi-Fi (synced locally), on when you leave it",
+                        checked = cloud.auto,
+                        onCheckedChange = { CloudSync.setAuto(ctx, it) },
+                    )
+                    GroupDivider()
+                    if (cloud.auto) {
+                        OneUiRow(
+                            title = "Internet sync",
+                            summary = when {
+                                cloud.blocked -> "Paused: estimated traffic reached 7.5 GB this month"
+                                cloud.onWifi -> "Off · you're on Wi-Fi"
+                                cloud.connected -> "On · you're off Wi-Fi"
+                                else -> "On · connecting…"
+                            },
+                            leading = {
+                                StatusDot(
+                                    when {
+                                        cloud.onWifi || cloud.blocked -> c.textSecondary
+                                        cloud.connected -> c.success
+                                        else -> c.warning
+                                    }
+                                )
+                            },
+                        )
+                    } else {
+                        OneUiSwitchRow(
+                            title = "Sync over the internet",
+                            summary = when {
+                                cloud.blocked -> "Turned off: estimated traffic reached 7.5 GB this month"
+                                !cloud.enabled -> "Off · only syncs on the same Wi-Fi"
+                                cloud.connected -> "Ready · used only when your devices aren't on the same network"
+                                else -> "Connecting…"
+                            },
+                            checked = cloud.enabled,
+                            onCheckedChange = { on ->
+                                if (!CloudSync.setEnabled(ctx, on)) {
+                                    Toast.makeText(ctx, "Monthly internet sync limit reached", Toast.LENGTH_SHORT).show()
+                                }
+                            },
+                        )
+                    }
+                    GroupDivider()
+                    OneUiRow(
+                        title = cloud.email ?: "Signed in",
+                        summary = "Google account",
+                        trailing = { OneUiTextAction("Sign out") { scope.launch { CloudSync.signOut(ctx) } } },
+                    )
+                }
+            }
+        }
+        footnote(
+            "Sign in with the same Google account on both devices. With Automatic on, internet sync stays off " +
+                "while you're on Wi-Fi (where devices sync locally) and switches on when you're away from it. " +
+                "Notifications stay encrypted with your pairing code: Firebase only passes along data it can't read.",
+            key = "cloud-footer",
+        )
+
+        if (cloud.signedIn) {
+            sectionHeader("Firebase quota")
+            item(key = "quota") {
+                OneUiGroup {
+                    OneUiProgressRow(
+                        title = "Traffic this month",
+                        value = "${formatBytes(cloud.monthBytes)} of 10 GB",
+                        fraction = cloud.monthBytes.toFloat() / CloudSync.FREE_BYTES_PER_MONTH,
+                        summary = "A deliberately high estimate, counting only what goes through Firebase (not " +
+                            "notifications synced over Wi-Fi); the Firebase console may show less. " +
+                            if (cloud.unlimited) "The 7.5 GB automatic limit is unlocked for this account."
+                            else "Internet sync turns off by itself at 7.5 GB.",
+                    )
+                    GroupDivider()
+                    OneUiProgressRow(
+                        title = "Devices online",
+                        value = "${cloud.devicesOnline} of ${CloudSync.FREE_CONNECTIONS}",
+                        fraction = cloud.devicesOnline.toFloat() / CloudSync.FREE_CONNECTIONS,
+                    )
+                }
+            }
+            footnote(
+                "Estimated, for everyone using this app's Firebase project on the free plan. If a limit is " +
+                    "reached, internet sync pauses until next month. Nothing is ever charged.",
+                key = "quota-footer",
+            )
+        }
+
         sectionHeader("About")
         item(key = "about") {
             OneUiGroup {
@@ -256,14 +672,43 @@ private fun SettingsScreen(tick: Int) {
                     Text(
                         "Keeps your devices in step: notifications from one show up on the other, " +
                             "including live and persistent ones, and you can reply to chats from either. " +
-                            "Everything travels directly between your devices over Wi-Fi, encrypted with " +
-                            "your pairing code. No cloud, no account.",
+                            "Everything travels directly between your devices over Wi-Fi, or through " +
+                            "Firebase when they're apart, always encrypted with your pairing code.",
                         style = MaterialTheme.typography.bodyMedium,
                         color = c.textSecondary,
                     )
                 }
                 GroupDivider()
-                OneUiRow(title = "Version", summary = version)
+                OneUiRow(
+                    title = "Version",
+                    summary = "$version · tap for changelog",
+                    onClick = {
+                        // Like Android's build number: quick repeated taps count down to developer
+                        // options; a single tap opens the changelog once the taps stop.
+                        val now = System.currentTimeMillis()
+                        if (now - lastVersionTap > 2000) versionTaps = 0 // a pause starts over
+                        lastVersionTap = now
+                        versionTaps++
+                        tapTimeout?.cancel()
+                        when {
+                            devOptions && versionTaps >= 2 -> say("No need, you are already a developer.")
+                            versionTaps >= 7 -> {
+                                SyncPrefs.setDevOptions(ctx, true)
+                                onDevOptionsEnabled() // adds the Developer tab to the bottom bar
+                                versionTaps = 0
+                                say("You are now a developer!")
+                            }
+                            versionTaps >= 3 -> {
+                                val left = 7 - versionTaps
+                                say("You are now $left ${if (left == 1) "step" else "steps"} away from being a developer.")
+                            }
+                        }
+                        tapTimeout = scope.launch {
+                            delay(450)
+                            if (versionTaps == 1) onOpenChangelog()
+                        }
+                    },
+                )
                 GroupDivider()
                 OneUiRow(title = "Author", summary = "Claude (Anthropic)")
                 GroupDivider()
@@ -273,13 +718,397 @@ private fun SettingsScreen(tick: Int) {
     }
 }
 
-// ------------------------------------------------------------------ main screen
+// ------------------------------------------------------------------ changelog
 
 @Composable
-private fun MainScreen(tick: Int, onOpenApps: () -> Unit, onOpenPersistent: () -> Unit) {
+private fun ChangelogScreen(onBack: () -> Unit) {
+    val ctx = LocalContext.current
+    val c = OneUi.colors
+    val current = remember { runCatching { ctx.packageManager.getPackageInfo(ctx.packageName, 0).versionName }.getOrNull() }
+    OneUiScreen(
+        title = "Changelog",
+        navigationIcon = R.drawable.ic_back,
+        onNavigate = onBack,
+        subtitle = {
+            Text("What's new in each version", style = MaterialTheme.typography.bodyMedium, color = c.textSecondary)
+        },
+    ) {
+        Changelog.releases.forEach { release ->
+            sectionHeader(if (release.version == current) "Version ${release.version} · installed" else "Version ${release.version}")
+            item(key = "release:${release.version}") {
+                OneUiGroup {
+                    Column(Modifier.padding(horizontal = 24.dp, vertical = 18.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                        release.changes.forEach { change ->
+                            Row {
+                                Box(
+                                    Modifier
+                                        .padding(top = 9.dp)
+                                        .size(6.dp)
+                                        .clip(androidx.compose.foundation.shape.CircleShape)
+                                        .background(c.primary)
+                                )
+                                Spacer(Modifier.width(14.dp))
+                                Text(change, style = MaterialTheme.typography.bodyMedium, color = c.text)
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+// ------------------------------------------------------------------ developer options
+
+@Composable
+private fun DeveloperScreen(onOpenNotifAccess: () -> Unit, onDisable: () -> Unit) {
+    val ctx = LocalContext.current
+    val c = OneUi.colors
+    val cloud by CloudSync.state.collectAsState()
+    val activeShares by Sharing.active.collectAsState()
+    var password by remember { mutableStateOf("") }
+    var wrong by remember { mutableStateOf(false) }
+
+    OneUiScreen(title = "Developer options") {
+        sectionHeader("Debugging")
+        item(key = "notifaccess") {
+            OneUiGroup {
+                OneUiRow(
+                    title = "Notification access",
+                    summary = if (activeShares.isEmpty()) "Ask another device to let you see all its notifications"
+                    else "Viewing ${activeShares.size} ${if (activeShares.size == 1) "device" else "devices"}",
+                    summaryColor = if (activeShares.isEmpty()) c.textSecondary else c.success,
+                    leading = { Icon(painterResource(R.drawable.ic_eye), null, tint = c.primary, modifier = Modifier.size(24.dp)) },
+                    onClick = onOpenNotifAccess,
+                    trailing = {
+                        Icon(painterResource(R.drawable.ic_chevron), null, tint = c.textSecondary, modifier = Modifier.size(20.dp))
+                    },
+                )
+            }
+        }
+        footnote(
+            "Request another device's notifications for debugging. The other device must allow it with " +
+                "biometric authentication, and can stop it any time.",
+            key = "notifaccess-footer",
+        )
+
+        sectionHeader("Internet sync limit")
+        item(key = "limit") {
+            OneUiGroup {
+                OneUiProgressRow(
+                    title = "Estimated traffic",
+                    value = "${formatBytes(cloud.monthBytes)} of 7.5 GB",
+                    fraction = cloud.monthBytes.toFloat() / CloudSync.LIMIT_BYTES,
+                )
+                GroupDivider()
+                when {
+                    !cloud.signedIn -> OneUiRow(
+                        title = "Sign in with Google first",
+                        summary = "The unlock applies to one Google account",
+                    )
+                    cloud.unlimited -> OneUiRow(
+                        title = "Unlocked for ${cloud.email}",
+                        summary = "Internet sync keeps working past 7.5 GB on this account's devices",
+                        summaryColor = c.success,
+                        trailing = { OneUiTextAction("Lock") { CloudSync.relock() } },
+                    )
+                    else -> Column(Modifier.padding(24.dp), verticalArrangement = Arrangement.spacedBy(14.dp)) {
+                        Text("Unlock for ${cloud.email}", style = MaterialTheme.typography.bodyLarge, color = c.text)
+                        OneUiTextField(
+                            value = password,
+                            onValueChange = { password = it; wrong = false },
+                            placeholder = "Password",
+                            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password, autoCorrectEnabled = false),
+                            visualTransformation = PasswordVisualTransformation(),
+                        )
+                        if (wrong) Text("Wrong password", style = MaterialTheme.typography.bodyMedium, color = c.error)
+                        OneUiButton(
+                            "Unlock",
+                            onClick = {
+                                if (CloudSync.unlock(password)) {
+                                    password = ""
+                                    Toast.makeText(ctx, "Limit unlocked for this account", Toast.LENGTH_SHORT).show()
+                                } else {
+                                    wrong = true
+                                }
+                            },
+                            enabled = password.isNotEmpty(),
+                            modifier = Modifier.fillMaxWidth(),
+                        )
+                    }
+                }
+            }
+        }
+        footnote(
+            "Unlocking lifts the automatic 7.5 GB limit only for the signed-in Google account. The free " +
+                "Firebase plan still stops at 10 GB a month, and nothing is ever charged.",
+            key = "dev-footer",
+        )
+        item(key = "dev-off") {
+            OneUiGroup(Modifier.padding(top = 16.dp)) {
+                OneUiRow(
+                    title = "Turn off developer options",
+                    titleColor = c.error,
+                    onClick = {
+                        SyncPrefs.setDevOptions(ctx, false)
+                        onDisable() // removes the Developer tab and returns to Settings
+                    },
+                )
+            }
+        }
+    }
+}
+
+// ------------------------------------------------------------------ notification access (debug)
+
+@Composable
+private fun NotifAccessScreen(onBack: () -> Unit, onOpenFolder: () -> Unit) {
     val ctx = LocalContext.current
     val c = OneUi.colors
     val status by SyncEngine.status.collectAsState()
+    val peers by SyncEngine.peers.collectAsState()
+    val pending by Sharing.pending.collectAsState()
+    val active by Sharing.active.collectAsState()
+    val items by Sharing.items.collectAsState()
+    // Every device we know, grouped by the Google account it's signed in with. Accounts first by
+    // name; "Not signed in" (LAN-only devices) last.
+    val byAccount = peers.values.sortedBy { it.name.lowercase() }.groupBy { it.account }
+    val accounts = byAccount.keys.sortedWith(compareBy({ it == null }, { it ?: "" }))
+
+    OneUiScreen(
+        title = "Notification access",
+        navigationIcon = R.drawable.ic_back,
+        onNavigate = onBack,
+        subtitle = {
+            Text(
+                "See another device's notifications, with its permission",
+                style = MaterialTheme.typography.bodyMedium,
+                color = c.textSecondary,
+            )
+        },
+    ) {
+        if (peers.isEmpty()) {
+            item(key = "none") {
+                OneUiGroup(Modifier.padding(top = 8.dp)) {
+                    OneUiRow(title = "No other devices", summary = "Pair a device to request its notifications")
+                }
+            }
+        }
+        accounts.forEach { account ->
+            val group = byAccount.getValue(account)
+            sectionHeader(account ?: "Not signed in")
+            itemsIndexed(group, key = { _, p -> "req:${p.id}" }) { i, p ->
+                val offline = status.via(p.id) == SyncEngine.Via.Offline
+                val state = when {
+                    p.id in active -> "Sharing with you · tap to stop"
+                    p.id in pending -> "Waiting for it to allow…"
+                    offline -> "Offline"
+                    else -> "Tap to request"
+                }
+                Column(
+                    Modifier
+                        .padding(top = if (i == 0) 4.dp else 0.dp)
+                        .clip(groupShape(i, group.size))
+                        .background(c.surface)
+                ) {
+                    if (i > 0) GroupDivider()
+                    OneUiRow(
+                        title = p.name,
+                        summary = state,
+                        summaryColor = when {
+                            p.id in active -> c.success
+                            p.id in pending -> c.warning
+                            offline -> c.textSecondary
+                            else -> c.primary
+                        },
+                        enabled = !offline || p.id in active || p.id in pending,
+                        leading = {
+                            Icon(
+                                painterResource(if (p.tablet) R.drawable.ic_tablet else R.drawable.ic_phone), null,
+                                tint = if (offline) c.textSecondary else c.primary, modifier = Modifier.size(28.dp),
+                            )
+                        },
+                        onClick = {
+                            if (p.id in active || p.id in pending) SyncEngine.cancelShare(p.id)
+                            else if (!offline) SyncEngine.requestShare(p.id)
+                        },
+                    )
+                }
+            }
+        }
+        footnote(
+            "Devices are grouped by the Google account they use for internet sync. The other device gets a " +
+                "notification and must allow the request with its fingerprint, face or screen lock; it can stop " +
+                "any time, and nothing is saved to this device.",
+            key = "req-footer",
+        )
+
+        if (items.isNotEmpty()) {
+            sectionHeader("Shared notifications")
+            item(key = "folder") {
+                OneUiGroup {
+                    OneUiRow(
+                        title = "Hidden folder",
+                        summary = "${items.size} notifications · locked",
+                        leading = { Icon(painterResource(R.drawable.ic_lock), null, tint = c.primary, modifier = Modifier.size(24.dp)) },
+                        onClick = {
+                            AppLock.authenticate(ctx as Activity, "Open the hidden folder") { ok ->
+                                if (ok) { Sharing.unlockFolder(); onOpenFolder() }
+                            }
+                        },
+                        trailing = {
+                            Icon(painterResource(R.drawable.ic_chevron), null, tint = c.textSecondary, modifier = Modifier.size(20.dp))
+                        },
+                    )
+                }
+            }
+            footnote(
+                "Notifications shared from other devices are kept behind your fingerprint, face or screen lock, " +
+                    "in this device's memory only, and are cleared when you close the app or stop sharing.",
+                key = "folder-footer",
+            )
+        }
+    }
+}
+
+// ------------------------------------------------------------------ hidden folder (shared notifications)
+
+@Composable
+private fun SharedFolderScreen(onBack: () -> Unit) {
+    val ctx = LocalContext.current
+    val c = OneUi.colors
+    val items by Sharing.items.collectAsState()
+    val unlocked by Sharing.unlocked.collectAsState()
+    // Leaving the folder (back, or the app going to the background) re-locks it.
+    fun leave() { Sharing.lockFolder(); onBack() }
+
+    OneUiScreen(
+        title = "Hidden folder",
+        navigationIcon = R.drawable.ic_back,
+        onNavigate = ::leave,
+        subtitle = {
+            Text(
+                "Shared notifications, kept in memory on this device",
+                style = MaterialTheme.typography.bodyMedium,
+                color = c.textSecondary,
+            )
+        },
+    ) {
+        if (!unlocked) {
+            // A restored navigation state can land here locked: require a fresh check.
+            item(key = "locked") {
+                OneUiGroup(Modifier.padding(top = 8.dp)) {
+                    Column(
+                        Modifier.fillMaxWidth().padding(32.dp),
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        verticalArrangement = Arrangement.spacedBy(16.dp),
+                    ) {
+                        Icon(painterResource(R.drawable.ic_lock), null, tint = c.textSecondary, modifier = Modifier.size(36.dp))
+                        Text("Locked", style = MaterialTheme.typography.titleMedium, color = c.text)
+                        OneUiButton(
+                            "Unlock",
+                            onClick = {
+                                AppLock.authenticate(ctx as Activity, "Open the hidden folder") { ok ->
+                                    if (ok) Sharing.unlockFolder() else leave()
+                                }
+                            },
+                            modifier = Modifier.width(200.dp),
+                        )
+                    }
+                }
+            }
+            return@OneUiScreen
+        }
+        if (items.isEmpty()) {
+            item(key = "empty") {
+                OneUiGroup(Modifier.padding(top = 8.dp)) {
+                    OneUiRow(title = "Empty", summary = "No shared notifications")
+                }
+            }
+        } else {
+            item(key = "clear") {
+                OneUiGroup {
+                    OneUiRow(
+                        title = "Clear",
+                        titleColor = c.primary,
+                        summary = "${items.size} received · kept in memory only",
+                        onClick = { Sharing.clearItems() },
+                    )
+                }
+            }
+            itemsIndexed(items, key = { _, e -> "shared:${e.deviceId}:${e.time}" }) { i, e ->
+                Column(
+                    Modifier
+                        .padding(top = if (i == 0) 4.dp else 0.dp)
+                        .clip(groupShape(i, items.size))
+                        .background(c.surface)
+                ) {
+                    if (i > 0) GroupDivider()
+                    SharedRow(e)
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun SharedRow(e: Sharing.Item) {
+    val ctx = LocalContext.current
+    val c = OneUi.colors
+    val icon by produceState<ImageBitmap?>(null, e.pkg) {
+        value = withContext(Dispatchers.IO) { Mirror.appIcon(ctx, e.pkg)?.toBitmap(120, 120)?.asImageBitmap() }
+    }
+    Row(Modifier.fillMaxWidth().padding(horizontal = 24.dp, vertical = 14.dp)) {
+        val bmp = icon
+        if (bmp != null) {
+            Image(bmp, null, Modifier.size(40.dp))
+        } else {
+            Box(
+                Modifier.size(40.dp).clip(androidx.compose.foundation.shape.CircleShape).background(c.surfaceVariant),
+                contentAlignment = Alignment.Center,
+            ) { Text(e.app.take(1).uppercase(), style = MaterialTheme.typography.titleMedium, color = c.textSecondary) }
+        }
+        Spacer(Modifier.width(16.dp))
+        Column(Modifier.weight(1f)) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Text(
+                    "${e.app} · ${e.device}",
+                    style = MaterialTheme.typography.bodySmall, color = c.textSecondary,
+                    maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f),
+                )
+                Spacer(Modifier.width(8.dp))
+                Text(
+                    DateFormat.getTimeInstance(DateFormat.SHORT).format(Date(e.time)),
+                    style = MaterialTheme.typography.bodySmall, color = c.textSecondary,
+                )
+            }
+            if (e.title.isNotBlank()) {
+                Spacer(Modifier.height(2.dp))
+                Text(e.title, style = MaterialTheme.typography.bodyLarge, color = c.text)
+            }
+            if (e.text.isNotBlank()) {
+                Spacer(Modifier.height(2.dp))
+                Text(e.text, style = MaterialTheme.typography.bodyMedium, color = c.textSecondary)
+            }
+        }
+    }
+}
+
+private fun formatBytes(b: Long): String = when {
+    b >= 1L shl 30 -> "%.2f GB".format(b / (1L shl 30).toDouble())
+    b >= 1L shl 20 -> "%.1f MB".format(b / (1L shl 20).toDouble())
+    b >= 1L shl 10 -> "%.0f KB".format(b / (1L shl 10).toDouble())
+    else -> "$b B"
+}
+
+// ------------------------------------------------------------------ main screen
+
+@Composable
+private fun MainScreen(tick: Int, onOpenApps: () -> Unit, onOpenPersistent: () -> Unit, onOpenDevices: () -> Unit) {
+    val ctx = LocalContext.current
+    val c = OneUi.colors
+    val status by SyncEngine.status.collectAsState()
+    val peers by SyncEngine.peers.collectAsState()
 
     var permTick by remember { mutableIntStateOf(0) }
     val permLauncher = rememberLauncherForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) {
@@ -296,10 +1125,13 @@ private fun MainScreen(tick: Int, onOpenApps: () -> Unit, onOpenPersistent: () -
         SyncEngine.restart(ctx)
     }
 
+    // Devices we sync with that are reachable right now, on this network or through the relay.
+    val connected = peers.values.filter { it.active && status.via(it.id) != SyncEngine.Via.Offline }.sortedBy { it.name.lowercase() }
     val (dotColor, statusText) = when {
         secret == null -> c.textSecondary to "Not paired"
-        status.peer != null -> c.success to "Connected to ${status.peer!!.name}"
-        else -> c.warning to "Looking for your other device…"
+        connected.size == 1 -> c.success to "Connected to ${connected[0].name}"
+        connected.isNotEmpty() -> c.success to "Connected to ${connected.size} devices"
+        else -> c.warning to "Looking for your devices…"
     }
 
     OneUiScreen(
@@ -340,22 +1172,23 @@ private fun MainScreen(tick: Int, onOpenApps: () -> Unit, onOpenPersistent: () -
         sectionHeader("Connection")
         item(key = "connection") {
             OneUiGroup {
-                val peer = status.peer
                 OneUiRow(
                     title = when {
                         secret == null -> "Not paired"
-                        peer != null -> peer.name
+                        connected.isNotEmpty() -> connected.joinToString(", ") { it.name }
                         else -> "Searching…"
                     },
                     summary = when {
                         secret == null -> "Pair below to start syncing"
-                        peer != null -> buildString {
-                            append(peer.host.hostAddress)
-                            if (peer.lastSeen > 0) append(" · last contact ${DateFormat.getTimeInstance(DateFormat.SHORT).format(Date(peer.lastSeen))}")
-                        }
-                        else -> "Make sure both devices are on the same Wi-Fi"
+                        connected.size == 1 -> connectionSummary(connected[0], status)
+                        connected.isNotEmpty() -> "${connected.size} devices connected · tap to manage"
+                        else -> "Make sure your devices are on the same Wi-Fi, or turn on internet sync in Settings"
                     },
                     leading = { StatusDot(dotColor, 12.dp) },
+                    onClick = if (secret != null) onOpenDevices else null,
+                    trailing = if (secret != null) ({
+                        Icon(painterResource(R.drawable.ic_chevron), null, tint = c.textSecondary, modifier = Modifier.size(20.dp))
+                    }) else null,
                 )
                 status.lastError?.let {
                     GroupDivider()
@@ -366,7 +1199,7 @@ private fun MainScreen(tick: Int, onOpenApps: () -> Unit, onOpenPersistent: () -
                     OneUiRow(
                         title = "Send test notification",
                         titleColor = c.primary,
-                        enabled = status.peer != null,
+                        enabled = connected.isNotEmpty(),
                         onClick = { SyncEngine.sendTest() },
                         trailing = {
                             Icon(painterResource(R.drawable.ic_send), null, tint = c.primary, modifier = Modifier.size(22.dp))
@@ -382,6 +1215,12 @@ private fun MainScreen(tick: Int, onOpenApps: () -> Unit, onOpenPersistent: () -
             val s = secret
             if (s != null) PairedGroup(s, onUnpair = { savePairing(null) })
             else UnpairedGroup(onPair = ::savePairing)
+        }
+        if (secret != null) {
+            footnote(
+                "To add a device, enter this code on it. Every device with the code syncs with the others.",
+                key = "pairing-footer",
+            )
         }
 
         // What to send
@@ -430,7 +1269,8 @@ private fun MainScreen(tick: Int, onOpenApps: () -> Unit, onOpenPersistent: () -
         }
 
         footnote(
-            "Notifications travel directly between your devices over Wi-Fi and are encrypted with your pairing code.",
+            "Notifications travel directly between your devices over Wi-Fi (or through Firebase when internet sync is on) and are encrypted with your pairing code. " +
+                "Choose which devices to sync with in Devices.",
             key = "footer",
         )
     }
@@ -441,17 +1281,27 @@ private fun PairedGroup(secret: String, onUnpair: () -> Unit) {
     val ctx = LocalContext.current
     val c = OneUi.colors
     var copied by remember { mutableStateOf(false) }
+    var revealed by remember { mutableStateOf(false) }
     var confirmUnpair by remember { mutableStateOf(false) }
     LaunchedEffect(copied) { if (copied) { delay(2000); copied = false } }
+    // Shown only briefly, like a password.
+    LaunchedEffect(revealed) { if (revealed) { delay(30_000); revealed = false } }
     LaunchedEffect(confirmUnpair) { if (confirmUnpair) { delay(4000); confirmUnpair = false } }
 
     OneUiGroup {
         OneUiRow(
             title = "Pairing code",
-            summary = Crypto.format(secret),
+            summary = if (revealed) Crypto.format(secret) else maskCode(Crypto.format(secret)),
             summaryColor = c.primary,
-            summaryStyle = MaterialTheme.typography.bodyLarge.copy(fontFamily = FontFamily.Monospace, fontWeight = FontWeight.SemiBold, fontSize = 16.sp),
+            // A step smaller than before so the 24 characters still fit on one line next to two buttons.
+            summaryStyle = MaterialTheme.typography.bodyLarge.copy(fontFamily = FontFamily.Monospace, fontWeight = FontWeight.SemiBold, fontSize = 14.sp),
             trailing = {
+                OneUiIconButton(
+                    icon = if (revealed) R.drawable.ic_eye_off else R.drawable.ic_eye,
+                    contentDescription = if (revealed) "Hide code" else "Show code",
+                    tint = c.primary,
+                    onClick = { revealed = !revealed },
+                )
                 OneUiIconButton(
                     icon = if (copied) R.drawable.ic_check else R.drawable.ic_copy,
                     contentDescription = "Copy code",
@@ -474,29 +1324,55 @@ private fun UnpairedGroup(onPair: (String) -> Unit) {
     val ctx = LocalContext.current
     val c = OneUi.colors
     var input by remember { mutableStateOf("") }
+    var showInput by remember { mutableStateOf(false) }
 
     OneUiGroup {
         Column(Modifier.padding(24.dp), verticalArrangement = Arrangement.spacedBy(14.dp)) {
             Text("Set up the first device", style = MaterialTheme.typography.bodyLarge, color = c.text)
             Text(
-                "Generate a code here, copy it, then enter it on your other device.",
+                "Generate a code here, copy it, then enter it on each of your other devices.",
                 style = MaterialTheme.typography.bodyMedium, color = c.textSecondary,
             )
             OneUiButton("Generate code", onClick = { onPair(Crypto.generateSecret()) }, modifier = Modifier.fillMaxWidth())
         }
         GroupDivider()
         Column(Modifier.padding(24.dp), verticalArrangement = Arrangement.spacedBy(14.dp)) {
-            Text("Already have a code?", style = MaterialTheme.typography.bodyLarge, color = c.text)
+            Text("Enter or create a code", style = MaterialTheme.typography.bodyLarge, color = c.text)
+            Text(
+                "Type the code from another device, or make up your own. Suggest fills a strong random one.",
+                style = MaterialTheme.typography.bodyMedium, color = c.textSecondary,
+            )
             OneUiTextField(
                 value = input,
                 onValueChange = { input = it },
                 placeholder = "Enter pairing code",
                 textStyle = MaterialTheme.typography.bodyLarge.copy(fontFamily = FontFamily.Monospace),
-                keyboardOptions = KeyboardOptions(capitalization = KeyboardCapitalization.Characters, autoCorrectEnabled = false),
+                keyboardOptions = KeyboardOptions(
+                    capitalization = KeyboardCapitalization.Characters,
+                    autoCorrectEnabled = false,
+                    // Hidden: also keeps the keyboard from learning or suggesting it.
+                    keyboardType = if (showInput) KeyboardType.Ascii else KeyboardType.Password,
+                ),
+                visualTransformation = if (showInput) VisualTransformation.None else PasswordVisualTransformation('*'),
                 trailing = {
+                    OneUiIconButton(
+                        icon = if (showInput) R.drawable.ic_eye_off else R.drawable.ic_eye,
+                        contentDescription = if (showInput) "Hide code" else "Show code",
+                        tint = c.textSecondary,
+                        onClick = { showInput = !showInput },
+                    )
+                    OneUiTextAction("Suggest") { input = Crypto.generateSecret(); showInput = true }
                     OneUiTextAction("Paste") { pasteFromClipboard(ctx)?.let { input = it } }
                 },
             )
+            if (Crypto.isValid(input) && Crypto.isWeak(input)) {
+                Text(
+                    "This code is short and easy to guess. Anyone on your Wi-Fi who tries it could read your " +
+                        "notifications. Use at least ${Crypto.SAFE_LEN} characters, or tap Suggest.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = c.warning,
+                )
+            }
             OneUiButton(
                 "Pair",
                 onClick = { onPair(Crypto.normalize(input)) },
@@ -504,6 +1380,47 @@ private fun UnpairedGroup(onPair: (String) -> Unit) {
                 modifier = Modifier.fillMaxWidth(),
             )
         }
+    }
+}
+
+/** Delay options for the app lock, in minutes. */
+private val LockDelays = listOf(0, 1, 30)
+
+private fun lockDelayLabel(min: Int): String = when (min) {
+    0 -> "Immediately when closed"
+    1 -> "1 minute after closing"
+    else -> "$min minutes after closing"
+}
+
+@Composable
+private fun LockDelayDialog(selected: Int, onPick: (Int) -> Unit, onDismiss: () -> Unit) {
+    val c = OneUi.colors
+    OneUiDialog(
+        title = "Lock automatically",
+        confirmText = "Done",
+        onConfirm = onDismiss,
+        onDismiss = onDismiss,
+    ) {
+        LockDelays.forEach { min ->
+            OneUiCheckboxRow(
+                text = lockDelayLabel(min),
+                checked = min == selected,
+                onCheckedChange = { if (it) { onPick(min); onDismiss() } },
+            )
+        }
+    }
+}
+
+/** "ABCD-EFGH-…" → "****-****-…": the shape of the code without the code. */
+private fun maskCode(formatted: String): String = formatted.map { if (it == '-') it else '*' }.joinToString("")
+
+/** "Same Wi-Fi · 192.168.1.20" / "Via internet · last contact 14:05" for a connected device. */
+private fun connectionSummary(peer: PeerInfo, status: SyncEngine.Status): String {
+    val link = status.links[peer.id]
+    return when (status.via(peer.id)) {
+        SyncEngine.Via.Lan -> "Same Wi-Fi · ${link?.host?.hostAddress}"
+        SyncEngine.Via.Internet -> "Via internet · last contact ${DateFormat.getTimeInstance(DateFormat.SHORT).format(Date(link!!.cloudSeen))}"
+        SyncEngine.Via.Offline -> "Not connected"
     }
 }
 
@@ -677,8 +1594,8 @@ private fun AppsScreen(onBack: () -> Unit) {
     var allowed by remember { mutableStateOf(initiallyAllowed) }
     var query by rememberSaveable { mutableStateOf("") }
     var dirty by remember { mutableStateOf(false) }
-    val peer by SyncEngine.peerApps.collectAsState()
-    val peerName = peer.name ?: "your other device"
+    val allPeers by SyncEngine.peers.collectAsState()
+    val peers = allPeers.values.filter { it.active }.sortedBy { it.name.lowercase() }
     var confirming by remember { mutableStateOf<AppEntry?>(null) }
     var options by remember { mutableStateOf<AppEntry?>(null) }
     var keep by remember { mutableStateOf(SyncPrefs.keepOnDismiss(ctx)) }
@@ -701,12 +1618,14 @@ private fun AppsScreen(onBack: () -> Unit) {
     }
 
     fun toggle(app: AppEntry, on: Boolean) {
-        // Same app on the other device → warn about duplicates before enabling.
-        if (on && app.pkg in peer.installed) confirming = app else apply(app.pkg, on)
+        // Same app on another device → warn about duplicates before enabling.
+        if (on && peers.any { app.pkg in it.installed }) confirming = app else apply(app.pkg, on)
     }
 
     confirming?.let { app ->
-        val alreadyThere = app.pkg in peer.allowed || peer.pending[app.pkg] == true
+        val holders = peers.filter { app.pkg in it.installed }
+        val syncing = holders.filter { app.pkg in it.allowed || it.pending[app.pkg] == true }
+        val notYet = holders - syncing.toSet()
         var alsoRemote by remember(app.pkg) { mutableStateOf(false) }
         OneUiDialog(
             title = "Turn on ${app.label}?",
@@ -714,26 +1633,27 @@ private fun AppsScreen(onBack: () -> Unit) {
             onDismiss = { confirming = null },
             onConfirm = {
                 apply(app.pkg, true)
-                if (alsoRemote && !alreadyThere) SyncEngine.requestRemoteAllow(app.pkg, true)
+                if (alsoRemote) notYet.forEach { SyncEngine.requestRemoteAllow(it.id, app.pkg, true) }
                 confirming = null
             },
         ) {
             Text(
-                "${app.label} is also installed on $peerName. If you're signed in there too, " +
+                "${app.label} is also installed on ${names(holders)}. If you're signed in there too, " +
                     "you may get duplicate notifications: one from the app itself and one synced from this device.",
                 style = MaterialTheme.typography.bodyMedium,
                 color = c.textSecondary,
             )
             Spacer(Modifier.height(8.dp))
-            if (alreadyThere) {
+            if (syncing.isNotEmpty()) {
                 Text(
-                    "It's already being synced from $peerName.",
+                    "It's already being synced from ${names(syncing)}.",
                     style = MaterialTheme.typography.bodyMedium,
                     color = c.text,
                 )
-            } else {
+            }
+            if (notYet.isNotEmpty()) {
                 OneUiCheckboxRow(
-                    text = "Also turn on ${app.label} on $peerName",
+                    text = "Also turn on ${app.label} on ${names(notYet)}",
                     checked = alsoRemote,
                     onCheckedChange = { alsoRemote = it },
                 )
@@ -743,17 +1663,48 @@ private fun AppsScreen(onBack: () -> Unit) {
 
     options?.let { app ->
         var clearBoth by remember(app.pkg) { mutableStateOf(app.pkg !in keep) }
+        val initialTargets = remember(app.pkg) { SyncPrefs.targetsFor(ctx, app.pkg) }
+        // Which devices this app syncs to; starts all-on when there's no restriction.
+        val checkedDevices = remember(app.pkg) {
+            androidx.compose.runtime.mutableStateMapOf<String, Boolean>().apply {
+                peers.forEach { put(it.id, initialTargets == null || it.id in initialTargets) }
+            }
+        }
+        val anyDevice = peers.any { checkedDevices[it.id] == true }
         OneUiDialog(
             title = app.label,
             confirmText = "Done",
             onDismiss = { options = null },
             onConfirm = {
                 SyncPrefs.setKeepOnDismiss(ctx, app.pkg, !clearBoth)
+                if (peers.size > 1) {
+                    val sel = peers.filter { checkedDevices[it.id] == true }.map { it.id }.toSet()
+                    // All selected = no restriction (also covers new devices added later).
+                    SyncPrefs.setAppTarget(ctx, app.pkg, if (sel.size == peers.size) null else sel)
+                }
                 keep = SyncPrefs.keepOnDismiss(ctx)
-                SyncEngine.resync() // the peer learns the new choice with the next sync
+                SyncEngine.resync() // the other devices learn the new choices with the next sync
                 options = null
             },
         ) {
+            if (peers.size > 1) {
+                Text("Sync to", style = MaterialTheme.typography.bodyLarge, color = c.text)
+                Spacer(Modifier.height(4.dp))
+                peers.forEach { p ->
+                    OneUiCheckboxRow(
+                        text = p.name,
+                        checked = checkedDevices[p.id] == true,
+                        onCheckedChange = { checkedDevices[p.id] = it },
+                    )
+                }
+                Text(
+                    if (anyDevice) "Only the ticked devices receive ${app.label}."
+                    else "No device ticked: ${app.label} won't be sent anywhere.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = if (anyDevice) c.textSecondary else c.warning,
+                )
+                Spacer(Modifier.height(16.dp))
+            }
             OneUiCheckboxRow(
                 text = "Clear on both devices",
                 checked = clearBoth,
@@ -827,7 +1778,8 @@ private fun AppsScreen(onBack: () -> Unit) {
                     AppRow(
                         app, on,
                         hint = listOfNotNull(
-                            peerHint(app.pkg, peer, peerName),
+                            if (on) routeHint(ctx, app.pkg, peers) else null,
+                            peerHint(app.pkg, peers),
                             if (on && app.pkg in keep) "Kept on the other device when dismissed" else null,
                         ).joinToString("\n").ifEmpty { null },
                         onOptions = if (on) ({ options = app }) else null,
@@ -843,21 +1795,397 @@ private fun AppsScreen(onBack: () -> Unit) {
     }
 }
 
-/** "Also on Galaxy Tab · syncing there" style hint for apps the peer has too. */
-private fun peerHint(pkg: String, peer: SyncEngine.PeerApps, peerName: String): String? {
-    if (pkg !in peer.installed) return null
-    val state = when (peer.pending[pkg]) {
-        true -> " · turning on there…"
-        false -> " · turning off there…"
-        null -> if (pkg in peer.allowed) " · syncing there" else ""
+/** "Only to A17" when an app is pinned to specific devices (nothing when it goes to all, the default). */
+private fun routeHint(ctx: Context, pkg: String, peers: List<PeerInfo>): String? {
+    val targets = SyncPrefs.targetsFor(ctx, pkg) ?: return null
+    if (peers.size <= 1) return null
+    val names = peers.filter { it.id in targets }.map { it.name }
+    return if (names.isEmpty()) "Not synced to any device" else "Only to " + names.joinToString(", ")
+}
+
+/** "Also on Galaxy Tab S11 (syncing), Galaxy Book" style hint for apps other devices have too. */
+private fun peerHint(pkg: String, peers: List<PeerInfo>): String? {
+    val holders = peers.filter { pkg in it.installed }
+    if (holders.isEmpty()) return null
+    return "Also on " + holders.joinToString(", ") { p ->
+        p.name + when (p.pending[pkg]) {
+            true -> " (turning on…)"
+            false -> " (turning off…)"
+            null -> if (pkg in p.allowed) " (syncing)" else ""
+        }
     }
-    return "Also on $peerName$state"
+}
+
+/** "Tab S11", "Tab S11 and Book4", "Tab S11, Book4 and Watch". */
+private fun names(peers: List<PeerInfo>): String {
+    val n = peers.map { it.name }
+    return if (n.size <= 1) n.firstOrNull().orEmpty() else n.dropLast(1).joinToString(", ") + " and " + n.last()
+}
+
+// ------------------------------------------------------------------ devices screen
+
+@Composable
+private fun DevicesScreen(onOpenPairing: () -> Unit) {
+    val ctx = LocalContext.current
+    val c = OneUi.colors
+    val status by SyncEngine.status.collectAsState()
+    val peers by SyncEngine.peers.collectAsState()
+    val paired = status.paired
+    // Reachable ones first, then by name.
+    val list = peers.values.sortedWith(compareBy({ status.via(it.id) == SyncEngine.Via.Offline }, { it.name.lowercase() }))
+    val connected = list.count { it.active && status.via(it.id) != SyncEngine.Via.Offline }
+    var options by remember { mutableStateOf<PeerInfo?>(null) }
+    val tablet = remember { ctx.resources.configuration.smallestScreenWidthDp >= 600 }
+
+    options?.let { peer ->
+        OneUiDialog(
+            title = peer.name,
+            confirmText = "Forget",
+            dismissText = "Close",
+            onDismiss = { options = null },
+            onConfirm = {
+                SyncEngine.forgetPeer(peer.id)
+                options = null
+            },
+        ) {
+            Text(
+                deviceSummary(peer, status),
+                style = MaterialTheme.typography.bodyMedium,
+                color = c.text,
+            )
+            Spacer(Modifier.height(8.dp))
+            Text(
+                "Forgetting removes it from this list and clears its notifications here. It comes back if it " +
+                    "connects again with your pairing code: to remove a device for good, unpair and pair the " +
+                    "others with a new code.",
+                style = MaterialTheme.typography.bodyMedium,
+                color = c.textSecondary,
+            )
+        }
+    }
+
+    OneUiScreen(
+        title = "Devices",
+        subtitle = {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                StatusDot(if (connected > 0) c.success else if (paired) c.warning else c.textSecondary)
+                Spacer(Modifier.width(8.dp))
+                Text(
+                    when {
+                        !paired -> "Not paired"
+                        connected == 0 -> "None connected"
+                        connected == 1 -> "1 connected"
+                        else -> "$connected connected"
+                    },
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = c.textSecondary,
+                )
+            }
+        },
+    ) {
+        sectionHeader("This device")
+        item(key = "self") {
+            OneUiGroup {
+                OneUiRow(
+                    title = SyncPrefs.deviceName(ctx),
+                    summary = if (paired) "Paired" else "Not paired yet",
+                    leading = {
+                        Icon(painterResource(if (tablet) R.drawable.ic_tablet else R.drawable.ic_phone), null, tint = c.primary, modifier = Modifier.size(28.dp))
+                    },
+                )
+            }
+        }
+
+        sectionHeader("Other devices")
+        if (!paired || list.isEmpty()) {
+            item(key = "empty") {
+                OneUiGroup {
+                    OneUiRow(
+                        title = if (paired) "No other devices yet" else "Pair to add devices",
+                        summary = if (paired) "Enter your pairing code on another device to add it"
+                        else "Generate or enter a pairing code on the Sync tab",
+                        titleColor = c.text,
+                        summaryColor = c.primary,
+                        onClick = onOpenPairing,
+                    )
+                }
+            }
+        } else {
+            itemsIndexed(list, key = { _, p -> "device:${p.id}" }) { i, peer ->
+                Column(
+                    Modifier
+                        .padding(top = if (i == 0) 4.dp else 0.dp)
+                        .clip(groupShape(i, list.size))
+                        .background(c.surface)
+                ) {
+                    if (i > 0) GroupDivider()
+                    DeviceRow(peer, status, onOptions = { options = peer }) { on -> SyncEngine.setPeerEnabled(peer.id, on) }
+                }
+            }
+        }
+        footnote(
+            "Every device with your pairing code shows up here. Turn one off to stop sending it notifications " +
+                "and hide the ones it sends; it keeps the code, so you can turn it back on any time.",
+            key = "devices-footer",
+        )
+    }
+}
+
+/** What a device is doing right now, for its row and options dialog. */
+private fun deviceSummary(peer: PeerInfo, status: SyncEngine.Status): String {
+    val link = status.links[peer.id]
+    val last = maxOf(peer.lastSeen, link?.lanSeen ?: 0, link?.cloudSeen ?: 0)
+    return when {
+        !peer.enabled -> "Off · not syncing with this device"
+        peer.blocksUs -> "Turned off on ${peer.name}"
+        status.via(peer.id) != SyncEngine.Via.Offline -> "Connected · " + connectionSummary(peer, status)
+        last > 0 -> "Last seen " + DateUtils.getRelativeTimeSpanString(last, System.currentTimeMillis(), DateUtils.MINUTE_IN_MILLIS)
+        else -> "Not connected"
+    }
+}
+
+@Composable
+private fun DeviceRow(peer: PeerInfo, status: SyncEngine.Status, onOptions: () -> Unit, onToggle: (Boolean) -> Unit) {
+    val c = OneUi.colors
+    val tick = rememberTick()
+    val online = peer.active && status.via(peer.id) != SyncEngine.Via.Offline
+    OneUiRow(
+        title = peer.name,
+        summary = deviceSummary(peer, status),
+        summaryColor = when {
+            online -> c.success
+            peer.enabled && peer.blocksUs -> c.warning
+            else -> c.textSecondary
+        },
+        // Split row, like the apps list: the row opens its options, the switch turns it on/off.
+        onClick = onOptions,
+        leading = {
+            Icon(
+                painterResource(if (peer.tablet) R.drawable.ic_tablet else R.drawable.ic_phone), null,
+                tint = if (peer.enabled) c.primary else c.textSecondary,
+                modifier = Modifier.size(28.dp),
+            )
+        },
+        trailing = {
+            Box(Modifier.width(1.dp).height(32.dp).background(c.divider))
+            Spacer(Modifier.width(4.dp))
+            Box(
+                Modifier
+                    .clip(RoundedCornerShape(16.dp))
+                    .clickable { tick(); onToggle(!peer.enabled) }
+                    .padding(8.dp)
+            ) { OneUiSwitch(peer.enabled) }
+        },
+    )
+}
+
+// ------------------------------------------------------------------ history screen
+
+@Composable
+private fun HistoryScreen() {
+    val ctx = LocalContext.current
+    val c = OneUi.colors
+    val entries by History.entries.collectAsState()
+    var tab by rememberSaveable { mutableIntStateOf(0) }
+    var query by rememberSaveable { mutableStateOf("") }
+    var keep by remember { mutableStateOf(SyncPrefs.keepHistory(ctx)) }
+    var confirmClear by remember { mutableStateOf(false) }
+    LaunchedEffect(Unit) { History.load(ctx) }
+
+    val direction = if (tab == 0) History.Direction.Received else History.Direction.Sent
+    val shown = entries.filter { e ->
+        e.direction == direction && (query.isBlank() ||
+            listOf(e.title, e.text, e.app, e.device.orEmpty()).any { it.contains(query, ignoreCase = true) })
+    }
+
+    if (confirmClear) {
+        OneUiDialog(
+            title = "Clear history?",
+            confirmText = "Clear",
+            onDismiss = { confirmClear = false },
+            onConfirm = {
+                History.clear(ctx)
+                confirmClear = false
+            },
+        ) {
+            Text(
+                "All ${entries.size} saved notifications will be deleted from this device. Notifications themselves aren't affected.",
+                style = MaterialTheme.typography.bodyMedium,
+                color = c.textSecondary,
+            )
+        }
+    }
+
+    OneUiScreen(
+        title = "History",
+        subtitle = {
+            Text(
+                when {
+                    !keep -> "Not saving new notifications"
+                    entries.isEmpty() -> "Synced notifications appear here"
+                    else -> "${entries.size} in the last 30 days"
+                },
+                style = MaterialTheme.typography.bodyMedium,
+                color = c.textSecondary,
+            )
+        },
+    ) {
+        item(key = "segments") {
+            OneUiSegmented(listOf("Received", "Sent"), tab, { tab = it })
+        }
+        item(key = "search") {
+            OneUiSearchField(query, { query = it }, "Search history")
+        }
+        if (shown.isEmpty()) {
+            item(key = "empty") {
+                OneUiGroup(Modifier.padding(top = 8.dp)) {
+                    Column(
+                        Modifier.fillMaxWidth().padding(32.dp),
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        verticalArrangement = Arrangement.spacedBy(10.dp),
+                    ) {
+                        Icon(painterResource(R.drawable.ic_history), null, tint = c.textSecondary, modifier = Modifier.size(36.dp))
+                        Text(
+                            when {
+                                query.isNotBlank() -> "Nothing matches “$query”"
+                                direction == History.Direction.Received -> "Notifications from your other devices will show up here"
+                                else -> "Notifications this device sends will show up here"
+                            },
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = c.textSecondary,
+                            textAlign = TextAlign.Center,
+                        )
+                    }
+                }
+            }
+        } else {
+            shown.groupBy { dayStart(it.time) }.forEach { (day, rows) ->
+                sectionHeader(dayLabel(day))
+                itemsIndexed(rows, key = { _, e -> "entry:${e.direction}:${e.signature}:${e.time}" }) { i, e ->
+                    Column(
+                        Modifier
+                            .padding(top = if (i == 0) 4.dp else 0.dp)
+                            .clip(groupShape(i, rows.size))
+                            .background(c.surface)
+                    ) {
+                        if (i > 0) GroupDivider()
+                        HistoryRow(e)
+                    }
+                }
+            }
+        }
+
+        sectionHeader("Options")
+        item(key = "history-options") {
+            OneUiGroup {
+                OneUiSwitchRow(
+                    title = "Save history",
+                    summary = "Kept only on this device, for 30 days",
+                    checked = keep,
+                    onCheckedChange = {
+                        keep = it
+                        SyncPrefs.setKeepHistory(ctx, it)
+                    },
+                )
+                GroupDivider()
+                OneUiRow(
+                    title = "Clear history",
+                    titleColor = c.error,
+                    enabled = entries.isNotEmpty(),
+                    onClick = { confirmClear = true },
+                )
+            }
+        }
+        footnote(
+            "Persistent notifications like players, navigation and timers aren't saved.",
+            key = "history-footer",
+        )
+    }
+}
+
+@Composable
+private fun HistoryRow(e: History.Entry) {
+    val ctx = LocalContext.current
+    val c = OneUi.colors
+    var expanded by remember { mutableStateOf(false) }
+    val icon by produceState<ImageBitmap?>(null, e.pkg) {
+        value = withContext(Dispatchers.IO) {
+            Mirror.appIcon(ctx, e.pkg)?.toBitmap(120, 120)?.asImageBitmap()
+        }
+    }
+    Row(
+        Modifier
+            .fillMaxWidth()
+            .clickable { expanded = !expanded }
+            .padding(horizontal = 24.dp, vertical = 14.dp),
+    ) {
+        val bmp = icon
+        if (bmp != null) {
+            Image(bmp, null, Modifier.size(40.dp))
+        } else {
+            // Not installed here: first letter of the app name, One UI style.
+            Box(
+                Modifier.size(40.dp).clip(androidx.compose.foundation.shape.CircleShape).background(c.surfaceVariant),
+                contentAlignment = Alignment.Center,
+            ) {
+                Text(e.app.take(1).uppercase(), style = MaterialTheme.typography.titleMedium, color = c.textSecondary)
+            }
+        }
+        Spacer(Modifier.width(16.dp))
+        Column(Modifier.weight(1f)) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Text(
+                    when {
+                        e.direction == History.Direction.Received && e.device != null -> "${e.app} · from ${e.device}"
+                        e.direction == History.Direction.Sent && e.device != null -> "${e.app} · to ${e.device}"
+                        e.direction == History.Direction.Sent -> "${e.app} · not delivered"
+                        else -> e.app
+                    },
+                    style = MaterialTheme.typography.bodySmall,
+                    color = c.textSecondary,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f),
+                )
+                Spacer(Modifier.width(8.dp))
+                Text(
+                    DateFormat.getTimeInstance(DateFormat.SHORT).format(Date(e.time)),
+                    style = MaterialTheme.typography.bodySmall,
+                    color = c.textSecondary,
+                )
+            }
+            if (e.title.isNotBlank()) {
+                Spacer(Modifier.height(2.dp))
+                Text(e.title, style = MaterialTheme.typography.bodyLarge, color = c.text, maxLines = if (expanded) Int.MAX_VALUE else 1, overflow = TextOverflow.Ellipsis)
+            }
+            if (e.text.isNotBlank()) {
+                Spacer(Modifier.height(2.dp))
+                Text(e.text, style = MaterialTheme.typography.bodyMedium, color = c.textSecondary, maxLines = if (expanded) Int.MAX_VALUE else 2, overflow = TextOverflow.Ellipsis)
+            }
+        }
+    }
+}
+
+private fun dayStart(time: Long): Long = Calendar.getInstance().apply {
+    timeInMillis = time
+    set(Calendar.HOUR_OF_DAY, 0); set(Calendar.MINUTE, 0); set(Calendar.SECOND, 0); set(Calendar.MILLISECOND, 0)
+}.timeInMillis
+
+private fun dayLabel(day: Long): String {
+    val today = dayStart(System.currentTimeMillis())
+    return when {
+        day == today -> "Today"
+        // Not 24 h earlier: DST days are 23 or 25 hours long.
+        day == dayStart(today - 1) -> "Yesterday"
+        else -> DateFormat.getDateInstance(DateFormat.MEDIUM).format(Date(day))
+    }
 }
 
 @Composable
 private fun AppRow(app: AppEntry, checked: Boolean, hint: String?, onOptions: (() -> Unit)?, onToggle: (Boolean) -> Unit) {
     val c = OneUi.colors
     val ctx = LocalContext.current
+    val tick = rememberTick()
     val icon by produceState<ImageBitmap?>(null, app.pkg) {
         value = withContext(Dispatchers.IO) {
             Mirror.appIcon(ctx, app.pkg)?.toBitmap(120, 120)?.asImageBitmap()
@@ -881,7 +2209,7 @@ private fun AppRow(app: AppEntry, checked: Boolean, hint: String?, onOptions: ((
                 Box(
                     Modifier
                         .clip(RoundedCornerShape(16.dp))
-                        .clickable { onToggle(!checked) }
+                        .clickable { tick(); onToggle(!checked) }
                         .padding(8.dp)
                 ) { OneUiSwitch(checked) }
             } else {

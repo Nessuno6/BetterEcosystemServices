@@ -1,5 +1,6 @@
 package com.deangelis.notificationsync.ui
 
+import android.view.HapticFeedbackConstants
 import androidx.annotation.DrawableRes
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.animateDpAsState
@@ -22,11 +23,13 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBars
+import androidx.compose.foundation.layout.systemBars
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.layout.windowInsetsPadding
@@ -55,9 +58,11 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Shape
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
@@ -116,7 +121,8 @@ fun OneUiScreen(
 
         LazyColumn(
             state = state,
-            modifier = Modifier.fillMaxSize(),
+            // Shrink above the keyboard so focused fields (pairing code, password) stay visible.
+            modifier = Modifier.fillMaxSize().imePadding(),
             contentPadding = PaddingValues(start = sidePadding, end = sidePadding, bottom = navBottom + 24.dp + LocalBottomBarInset.current),
         ) {
             item(key = "__header") {
@@ -233,6 +239,13 @@ fun GroupDivider(inset: Dp = RowPaddingH) {
     )
 }
 
+/** A short, subtle tap tick for interactive controls. Honours the device's haptic settings. */
+@Composable
+fun rememberTick(): () -> Unit {
+    val view = LocalView.current
+    return remember(view) { { view.performHapticFeedback(HapticFeedbackConstants.CONTEXT_CLICK) } }
+}
+
 @Composable
 fun OneUiRow(
     title: String,
@@ -246,11 +259,12 @@ fun OneUiRow(
     leading: (@Composable () -> Unit)? = null,
     trailing: (@Composable RowScope.() -> Unit)? = null,
 ) {
+    val tick = rememberTick()
     Row(
         modifier
             .alpha(if (enabled) 1f else 0.4f)
             .fillMaxWidth()
-            .then(if (onClick != null) Modifier.clickable(enabled = enabled, onClick = onClick) else Modifier)
+            .then(if (onClick != null) Modifier.clickable(enabled = enabled) { tick(); onClick() } else Modifier)
             .heightIn(min = 64.dp)
             .padding(horizontal = RowPaddingH, vertical = 14.dp),
         verticalAlignment = Alignment.CenterVertically,
@@ -324,13 +338,14 @@ fun OneUiButton(
     enabled: Boolean = true,
 ) {
     val c = OneUi.colors
+    val tick = rememberTick()
     Box(
         modifier
             .alpha(if (enabled) 1f else 0.4f)
             .heightIn(min = 48.dp)
             .clip(CircleShape)
             .background(if (filled) c.primary else c.surfaceVariant)
-            .clickable(enabled = enabled, onClick = onClick)
+            .clickable(enabled = enabled) { tick(); onClick() }
             .padding(horizontal = 24.dp, vertical = 12.dp),
         contentAlignment = Alignment.Center,
     ) {
@@ -349,11 +364,12 @@ fun OneUiIconButton(
     onClick: () -> Unit,
     tint: Color = OneUi.colors.text,
 ) {
+    val tick = rememberTick()
     Box(
         Modifier
             .size(48.dp)
             .clip(CircleShape)
-            .clickable(onClick = onClick),
+            .clickable { tick(); onClick() },
         contentAlignment = Alignment.Center,
     ) {
         Icon(painterResource(icon), contentDescription, tint = tint, modifier = Modifier.size(24.dp))
@@ -407,6 +423,7 @@ fun OneUiTextField(
     modifier: Modifier = Modifier,
     textStyle: TextStyle = MaterialTheme.typography.bodyLarge,
     keyboardOptions: KeyboardOptions = KeyboardOptions.Default,
+    visualTransformation: VisualTransformation = VisualTransformation.None,
     trailing: (@Composable () -> Unit)? = null,
 ) {
     val c = OneUi.colors
@@ -428,6 +445,7 @@ fun OneUiTextField(
                 textStyle = textStyle.copy(color = c.text),
                 cursorBrush = SolidColor(c.primary),
                 keyboardOptions = keyboardOptions,
+                visualTransformation = visualTransformation,
                 modifier = Modifier.fillMaxWidth(),
             )
         }
@@ -444,13 +462,14 @@ fun StatusDot(color: Color, size: Dp = 10.dp) {
 /** Bold accent text action, e.g. "Paste" inside a field. */
 @Composable
 fun OneUiTextAction(text: String, onClick: () -> Unit) {
+    val tick = rememberTick()
     Text(
         text,
         style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.Bold, fontSize = 15.sp),
         color = OneUi.colors.primary,
         modifier = Modifier
             .clip(CircleShape)
-            .clickable(onClick = onClick)
+            .clickable { tick(); onClick() }
             .padding(horizontal = 14.dp, vertical = 10.dp),
     )
 }
@@ -528,12 +547,13 @@ private fun DialogButton(text: String, modifier: Modifier, onClick: () -> Unit) 
 @Composable
 fun OneUiCheckboxRow(text: String, checked: Boolean, onCheckedChange: (Boolean) -> Unit) {
     val c = OneUi.colors
+    val tick = rememberTick()
     val fill by animateColorAsState(if (checked) c.primary else Color.Transparent, label = "check")
     Row(
         Modifier
             .fillMaxWidth()
             .clip(RoundedCornerShape(12.dp))
-            .clickable { onCheckedChange(!checked) }
+            .clickable { tick(); onCheckedChange(!checked) }
             .padding(vertical = 10.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
@@ -566,6 +586,7 @@ data class OneUiTab(val key: String, val label: String, @DrawableRes val icon: I
 @Composable
 fun OneUiBottomBar(tabs: List<OneUiTab>, selected: String, onSelect: (String) -> Unit, modifier: Modifier = Modifier) {
     val c = OneUi.colors
+    val tick = rememberTick()
     // Content scrolling underneath fades into the canvas, so the bar never sits on top of a card.
     Box(
         modifier
@@ -594,16 +615,123 @@ fun OneUiBottomBar(tabs: List<OneUiTab>, selected: String, onSelect: (String) ->
                 Modifier
                     .clip(CircleShape)
                     .background(pill)
-                    .clickable { onSelect(tab.key) }
+                    .clickable { if (tab.key != selected) tick(); onSelect(tab.key) }
                     .heightIn(min = 52.dp)
-                    .padding(horizontal = 22.dp),
+                    // Tighten as tabs are added so five still fit a narrow phone in one pill.
+                    .padding(horizontal = when { tabs.size > 4 -> 15.dp; tabs.size > 3 -> 22.dp; else -> 30.dp }),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
-                Icon(painterResource(tab.icon), null, tint = tint, modifier = Modifier.size(22.dp))
-                Spacer(Modifier.width(8.dp))
-                Text(tab.label, style = MaterialTheme.typography.labelLarge, color = tint)
+                Icon(painterResource(tab.icon), tab.label, tint = tint, modifier = Modifier.size(24.dp))
             }
         }
     }
 }
+}
+
+/**
+ * The bottom pill turned on its side for wide screens (tablets, foldables, desktop/DeX): a floating
+ * vertical pill of the top-level tabs, centred against the leading edge, selected tab in its own pill.
+ */
+@Composable
+fun OneUiNavRail(tabs: List<OneUiTab>, selected: String, onSelect: (String) -> Unit, modifier: Modifier = Modifier) {
+    val c = OneUi.colors
+    val tick = rememberTick()
+    Box(
+        modifier
+            .fillMaxHeight()
+            .windowInsetsPadding(WindowInsets.systemBars)
+            .padding(start = 16.dp, end = 8.dp),
+        contentAlignment = Alignment.Center,
+    ) {
+        Column(
+            Modifier
+                .shadow(12.dp, CircleShape, ambientColor = Color.Black.copy(alpha = 0.25f), spotColor = Color.Black.copy(alpha = 0.25f))
+                .clip(CircleShape)
+                .background(if (c.background == Color.Black) c.surfaceVariant else c.surface)
+                .border(1.dp, c.divider, CircleShape)
+                .padding(6.dp),
+            verticalArrangement = Arrangement.spacedBy(4.dp),
+            horizontalAlignment = Alignment.CenterHorizontally,
+        ) {
+            tabs.forEach { tab ->
+                val isSelected = tab.key == selected
+                val pill by animateColorAsState(if (isSelected) c.primary.copy(alpha = 0.14f) else Color.Transparent, label = "rail")
+                val tint by animateColorAsState(if (isSelected) c.primary else c.textSecondary, label = "railTint")
+                Box(
+                    Modifier
+                        .clip(CircleShape)
+                        .background(pill)
+                        .clickable { if (tab.key != selected) tick(); onSelect(tab.key) }
+                        .size(56.dp),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Icon(painterResource(tab.icon), tab.label, tint = tint, modifier = Modifier.size(24.dp))
+                }
+            }
+        }
+    }
+}
+
+/** One UI segmented tabs: a rounded track with the selected option in its own raised pill. */
+@Composable
+fun OneUiSegmented(options: List<String>, selected: Int, onSelect: (Int) -> Unit, modifier: Modifier = Modifier) {
+    val c = OneUi.colors
+    val tick = rememberTick()
+    Row(
+        modifier
+            .fillMaxWidth()
+            .padding(vertical = 4.dp)
+            .clip(CircleShape)
+            .background(c.surfaceVariant)
+            .padding(4.dp),
+    ) {
+        options.forEachIndexed { i, label ->
+            val isSelected = i == selected
+            val pill by animateColorAsState(if (isSelected) c.surface else Color.Transparent, label = "segment")
+            Box(
+                Modifier
+                    .weight(1f)
+                    .clip(CircleShape)
+                    .background(pill)
+                    .clickable { if (i != selected) tick(); onSelect(i) }
+                    .heightIn(min = 40.dp),
+                contentAlignment = Alignment.Center,
+            ) {
+                Text(label, style = MaterialTheme.typography.labelLarge, color = if (isSelected) c.text else c.textSecondary)
+            }
+        }
+    }
+}
+
+/** Row with a label, a value on the right and a thin One UI progress bar underneath. */
+@Composable
+fun OneUiProgressRow(title: String, value: String, fraction: Float, summary: String? = null) {
+    val c = OneUi.colors
+    val f = fraction.coerceIn(0f, 1f)
+    val fill = when {
+        f >= 0.9f -> c.error
+        f >= 0.7f -> c.warning
+        else -> c.primary
+    }
+    Column(Modifier.fillMaxWidth().padding(horizontal = RowPaddingH, vertical = 16.dp)) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Text(title, style = MaterialTheme.typography.bodyLarge, color = c.text, modifier = Modifier.weight(1f))
+            Text(value, style = MaterialTheme.typography.bodyMedium, color = c.textSecondary)
+        }
+        Spacer(Modifier.height(10.dp))
+        Box(
+            Modifier
+                .fillMaxWidth()
+                .height(6.dp)
+                .clip(CircleShape)
+                .background(c.switchTrackOff.copy(alpha = 0.5f))
+        ) {
+            // Always show a sliver so a tiny usage still reads as "some".
+            if (f > 0f) Box(Modifier.fillMaxWidth(maxOf(f, 0.01f)).fillMaxHeight().clip(CircleShape).background(fill))
+        }
+        if (summary != null) {
+            Spacer(Modifier.height(8.dp))
+            Text(summary, style = MaterialTheme.typography.bodySmall, color = c.textSecondary)
+        }
+    }
 }

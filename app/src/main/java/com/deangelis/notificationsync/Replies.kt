@@ -7,7 +7,7 @@ import androidx.core.app.RemoteInput
 import org.json.JSONObject
 
 /**
- * Replying to a mirrored chat: the text travels to the peer, which types it into the original
+ * Replying to a mirrored chat: the text travels to the device the chat came from, which types it into the original
  * notification's reply field there (see [MirrorListenerService.reply]).
  */
 object Replies {
@@ -18,9 +18,9 @@ object Replies {
         val app = ctx.applicationContext
         // Optimistic: show it right away (this also clears the system's "sending" spinner).
         Mirror.showReply(app, key, text)
-        // We may have been started cold by the tap, so give discovery a moment to find the peer.
+        // We may have been started cold by the tap, so give discovery a moment to find the device.
         SyncEngine.start(app)
-        SyncEngine.sendWhenConnected(JSONObject().put("t", "reply").put("key", key).put("text", text)) { ok ->
+        SyncEngine.sendBackWhenConnected(key, JSONObject().put("t", "reply").put("text", text)) { ok ->
             if (!ok) Mirror.showReply(app, key, text, failed = true)
         }
     }

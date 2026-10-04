@@ -17,12 +17,17 @@ class Crypto(secret: String) {
     /** Short public tag both devices advertise over mDNS so they can find each other. */
     val groupId: String
 
+    /** Private mailbox name for the internet relay; unlike [groupId] it's never broadcast. */
+    val roomId: String
+
     init {
         val mac = Mac.getInstance("HmacSHA256")
         mac.init(SecretKeySpec(normalize(secret).toByteArray(), "HmacSHA256"))
         key = SecretKeySpec(mac.doFinal("notifsync-key-v1".toByteArray()), "AES")
         groupId = mac.doFinal("notifsync-group-v1".toByteArray())
             .take(4).joinToString("") { "%02x".format(it) }
+        roomId = mac.doFinal("notifsync-room-v1".toByteArray())
+            .take(16).joinToString("") { "%02x".format(it) }
     }
 
     fun seal(plain: ByteArray): ByteArray {
@@ -50,21 +55,35 @@ class Crypto(secret: String) {
         private const val NONCE_LEN = 12
         private val AAD = "notifsync-v1".toByteArray()
 
-        // No 0/O, 1/I/L to keep the code easy to type. 31^20 ≈ 2^99 possibilities.
-        private const val ALPHABET = "ABCDEFGHJKMNPQRSTUVWXYZ23456789"
-        private const val CODE_LEN = 20
+        private const val HEX = "0123456789ABCDEF"
+        private const val SUGGEST_LEN = 32
+        /** Codes shorter than this are flagged as weak (but still allowed). */
+        const val SAFE_LEN = 12
 
+        /** A fresh random code to suggest: 32 hex characters (128 bits). */
         fun generateSecret(): String {
             val r = SecureRandom()
-            return String(CharArray(CODE_LEN) { ALPHABET[r.nextInt(ALPHABET.length)] })
+            return String(CharArray(SUGGEST_LEN) { HEX[r.nextInt(HEX.length)] })
         }
 
+        /**
+         * The code as used for key derivation: upper-cased, with spaces and the display dashes
+         * removed. Codes made before custom codes were already in this form (upper-case, no
+         * separators), so devices paired back then keep deriving the same key.
+         */
         fun normalize(input: String): String =
-            input.uppercase().filter { it in ALPHABET }
+            input.trim().uppercase().filterNot { it == '-' || it == ' ' }
 
-        fun isValid(input: String): Boolean = normalize(input).length == CODE_LEN
+        /** Any non-empty code is accepted; [isWeak] flags the short ones. */
+        fun isValid(input: String): Boolean = normalize(input).isNotEmpty()
 
-        /** "ABCD-EFGH-..." for display. */
-        fun format(secret: String): String = normalize(secret).chunked(4).joinToString("-")
+        /** A code short enough to be easy to guess. */
+        fun isWeak(input: String): Boolean = normalize(input).length < SAFE_LEN
+
+        /** Grouped in fours ("ABCD-EFGH-…") when it's a plain letters/digits code; other text as-is. */
+        fun format(secret: String): String {
+            val s = normalize(secret)
+            return if (s.length >= 8 && s.all { it.isLetterOrDigit() }) s.chunked(4).joinToString("-") else s
+        }
     }
 }
