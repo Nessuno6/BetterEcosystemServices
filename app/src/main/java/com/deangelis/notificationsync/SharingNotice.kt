@@ -46,7 +46,7 @@ object SharingNotice {
             .setContentText("Tap to review the request.")
             .setStyle(NotificationCompat.BigTextStyle().bigText(
                 "Your device is asking to see all notifications on this device. " +
-                    "Nothing is shared until you open Notification Sync and allow it with your fingerprint, face or screen lock."))
+                    "Nothing is shared until you open Better Ecosystem Services and allow it with your fingerprint, face or screen lock."))
             .setAutoCancel(true)
             .setContentIntent(open)
             .build())

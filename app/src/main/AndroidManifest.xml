@@ -21,6 +21,11 @@
         android:name="android.permission.NEARBY_WIFI_DEVICES"
         android:usesPermissionFlags="neverForLocation" />
     <uses-permission android:name="android.permission.ACCESS_WIFI_STATE" />
+    <!-- Screen mirroring: the capture runs as a media-projection foreground service; its sound is
+         recorded from what apps play (never the microphone itself), which Android files under RECORD_AUDIO. -->
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MEDIA_PROJECTION" />
+    <uses-permission android:name="android.permission.RECORD_AUDIO" />
     <uses-permission android:name="android.permission.CHANGE_WIFI_STATE" />
     <!-- Optional app lock (Settings → Security): fingerprint, face or the screen lock. -->
     <uses-permission android:name="android.permission.USE_BIOMETRIC" />
@@ -79,6 +84,46 @@
         <receiver
             android:name=".StopSharingReceiver"
             android:exported="false" />
+
+        <!-- Screen mirroring -->
+        <activity
+            android:name=".CaptureConsentActivity"
+            android:exported="false"
+            android:excludeFromRecents="true"
+            android:taskAffinity=""
+            android:theme="@style/Theme.NotificationSync.Invisible" />
+
+        <activity
+            android:name=".ScreenViewerActivity"
+            android:exported="false"
+            android:launchMode="singleTask"
+            android:taskAffinity="com.deangelis.notificationsync.viewer"
+            android:label="Screen mirroring"
+            android:resizeableActivity="true"
+            android:configChanges="screenSize|smallestScreenSize|screenLayout|orientation|keyboardHidden|density|uiMode"
+            android:theme="@style/Theme.NotificationSync.Viewer" />
+
+        <service
+            android:name=".ScreenShareService"
+            android:exported="false"
+            android:foregroundServiceType="mediaProjection" />
+
+        <receiver
+            android:name=".StopScreenShareReceiver"
+            android:exported="false" />
+
+        <service
+            android:name=".RemoteControlService"
+            android:exported="false"
+            android:label="@string/remote_control_label"
+            android:permission="android.permission.BIND_ACCESSIBILITY_SERVICE">
+            <intent-filter>
+                <action android:name="android.accessibilityservice.AccessibilityService" />
+            </intent-filter>
+            <meta-data
+                android:name="android.accessibilityservice"
+                android:resource="@xml/remote_control" />
+        </service>
 
         <service
             android:name=".MirrorListenerService"

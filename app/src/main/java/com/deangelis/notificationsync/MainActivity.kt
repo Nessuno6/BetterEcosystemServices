@@ -202,7 +202,7 @@ private fun LockScreen(tick: Int) {
             AppLock.unlock()
             return
         }
-        AppLock.authenticate(ctx as Activity, "Unlock Notification Sync") { ok -> if (ok) AppLock.unlock() }
+        AppLock.authenticate(ctx as Activity, "Unlock Better Ecosystem Services") { ok -> if (ok) AppLock.unlock() }
     }
     LaunchedEffect(tick) { if (!AppLock.autoPrompted) prompt() }
 
@@ -220,7 +220,7 @@ private fun LockScreen(tick: Int) {
             modifier = Modifier.size(72.dp),
         )
         Spacer(Modifier.height(24.dp))
-        Text("Notification Sync is locked", style = MaterialTheme.typography.titleLarge, color = c.text)
+        Text("Better Ecosystem Services is locked", style = MaterialTheme.typography.titleLarge, color = c.text)
         Spacer(Modifier.height(8.dp))
         Text(
             "Use your fingerprint, face or screen lock to open it",
@@ -265,7 +265,7 @@ private fun App(tick: Int) {
     fun parentOf(s: String) = when (s) {
         "notifications", "mirroring", "casting" -> "home"
         "apps", "persistent", "history" -> "notifications"
-        "set_general", "set_notifications" -> "settings"
+        "set_general", "set_notifications", "set_mirroring" -> "settings"
         "devices", "networks" -> "set_general"
         "intro", "changelog" -> "about"
         "dev_general", "dev_notifications", "dev_mirroring", "dev_casting" -> "developer"
@@ -371,13 +371,19 @@ private fun App(tick: Int) {
             "apps" -> AppsScreen(onBack = ::back)
             "persistent" -> PersistentScreen(tick, onBack = ::back)
             "history" -> HistoryScreen(onBack = ::back)
-            "mirroring" -> UpcomingServiceScreen(Service.Mirroring, onBack = ::back)
+            "mirroring" -> MirroringScreen(tick, onBack = ::back, onOpenSettings = { navigate("set_mirroring") })
             "casting" -> UpcomingServiceScreen(Service.Casting, onBack = ::back)
 
             // Settings
             "settings" -> SettingsHomeScreen(
                 onOpenGeneral = { navigate("set_general") },
-                onOpen = { if (it == Service.Notifications) navigate("set_notifications") },
+                onOpen = {
+                    when (it) {
+                        Service.Notifications -> navigate("set_notifications")
+                        Service.Mirroring -> navigate("set_mirroring")
+                        else -> {}
+                    }
+                },
             )
             "set_general" -> GeneralSettingsScreen(
                 tick,
@@ -386,6 +392,7 @@ private fun App(tick: Int) {
                 onOpenNetworks = { navigate("networks") },
             )
             "set_notifications" -> NotificationSettingsScreen(tick, onBack = ::back)
+            "set_mirroring" -> MirroringSettingsScreen(tick, onBack = ::back)
             "devices" -> DevicesScreen(onBack = ::back, onOpenPairing = { navigate("set_general") })
             "networks" -> TrustedNetworksScreen(tick, onBack = ::back)
 
@@ -666,7 +673,7 @@ private fun GeneralSettingsScreen(tick: Int, onBack: () -> Unit, onOpenDevices: 
             OneUiGroup {
                 OneUiRow(
                     title = "App lock",
-                    summary = if (lockAvailable) "Ask for your fingerprint, face or screen lock to open Notification Sync"
+                    summary = if (lockAvailable) "Ask for your fingerprint, face or screen lock to open Better Ecosystem Services"
                     else "Set up a fingerprint, face or screen lock on this device first",
                     enabled = lockAvailable || appLock,
                     leading = { Icon(painterResource(R.drawable.ic_lock), null, tint = c.primary, modifier = Modifier.size(24.dp)) },
@@ -1083,7 +1090,7 @@ private fun TrustedNetworksScreen(tick: Int, onBack: () -> Unit) {
             }
             footnote(
                 "Android only tells apps the name of the Wi-Fi you're on if they have location access. " +
-                    "Notification Sync only reads the network's name: it never uses GPS or your location. " +
+                    "Better Ecosystem Services only reads the network's name: it never uses GPS or your location. " +
                     "Without it, every Wi-Fi counts as untrusted and internet sync stays on.",
                 key = "access-footer",
             )

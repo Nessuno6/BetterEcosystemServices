@@ -65,7 +65,7 @@ enum class Service(
         "mirroring", "Screen mirroring", R.drawable.ic_screen_mirroring,
         "Show a device's whole screen on another one, with its sound, and control it from there by " +
             "touch. Works in both directions between your paired devices.",
-        available = false,
+        available = true,
     ),
     Casting(
         "casting", "App casting", R.drawable.ic_app_casting,
@@ -146,9 +146,11 @@ internal fun HomeScreen(tick: Int, onOpen: (Service) -> Unit, onOpenGeneral: () 
     val paired = remember(tick, link) { SyncPrefs.secret(ctx) != null }
     val setupMissing = remember(tick) { PermissionState.read(ctx).missing().isNotEmpty() }
     val sending = remember(tick) { SyncPrefs.syncEnabled(ctx) }
+    val mirrorSharing by ScreenMirror.sharing.collectAsState()
+    val mirrorViewing by ScreenMirror.viewing.collectAsState()
 
     OneUiScreen(
-        title = "Notification Sync",
+        title = "Better Ecosystem Services",
         logo = if (isSystemInDarkTheme()) R.drawable.logo_dark else R.drawable.logo_light,
         subtitle = { LinkSubtitle(link) },
     ) {
@@ -178,6 +180,12 @@ internal fun HomeScreen(tick: Int, onOpen: (Service) -> Unit, onOpenGeneral: () 
                             !paired -> "Not paired" to c.textSecondary
                             !sending -> "Receiving only · not sending this device's notifications" to c.textSecondary
                             else -> "On" to c.primary
+                        }
+                        Service.Mirroring -> when {
+                            mirrorSharing != null -> "Sharing this screen with ${mirrorSharing!!.peerName}" to c.success
+                            mirrorViewing != null -> "Watching ${mirrorViewing!!.peerName}" to c.success
+                            !paired -> "Not paired" to c.textSecondary
+                            else -> "Ready" to c.primary
                         }
                         else -> "Coming soon" to c.textSecondary
                     }
@@ -255,6 +263,7 @@ internal fun SettingsHomeScreen(onOpenGeneral: () -> Unit, onOpen: (Service) -> 
                         title = s.title,
                         summary = when (s) {
                             Service.Notifications -> "Replies, media controls, sharing"
+                            Service.Mirroring -> "Picture quality, sound, remote control"
                             else -> "Coming soon"
                         },
                         enabled = s.available,
@@ -302,7 +311,7 @@ internal fun AboutScreen(
                         contentDescription = null,
                         modifier = Modifier.size(56.dp),
                     )
-                    Text("Notification Sync", style = MaterialTheme.typography.titleLarge, color = c.text)
+                    Text("Better Ecosystem Services", style = MaterialTheme.typography.titleLarge, color = c.text)
                     Text(
                         "Makes your devices work together: notifications from one show up on the others, and " +
                             "screen mirroring and app casting are on the way. Everything travels directly " +
@@ -445,7 +454,7 @@ internal fun RootDevScreen(service: Service, onBack: () -> Unit) {
                     summary = when {
                         checking -> "Waiting for your root manager…"
                         useRoot -> "Granted · shared by screen mirroring and app casting"
-                        refused -> "Not granted. Allow Notification Sync in KernelSU or Magisk, then try again"
+                        refused -> "Not granted. Allow Better Ecosystem Services in KernelSU or Magisk, then try again"
                         else -> "Off"
                     },
                     summaryColor = when {

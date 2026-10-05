@@ -44,6 +44,8 @@ object SyncPrefs {
     private const val KEY_BRIDGE_APPS = "bridge_apps"
     private const val KEY_USE_ROOT = "use_root"
     private const val KEY_WIFI_DIRECT = "wifi_direct"
+    private const val KEY_MIRROR_QUALITY = "mirror_quality"
+    private const val KEY_MIRROR_AUDIO = "mirror_audio"
     private const val KEY_DIRECT_ALWAYS = "wifi_direct_always"
 
     private fun prefs(c: Context): SharedPreferences =
@@ -249,6 +251,14 @@ object SyncPrefs {
     /** Link devices over Wi-Fi Direct when they can't reach each other on a network. On by default. */
     fun wifiDirect(c: Context): Boolean = prefs(c).getBoolean(KEY_WIFI_DIRECT, true)
     fun setWifiDirect(c: Context, v: Boolean) = prefs(c).edit().putBoolean(KEY_WIFI_DIRECT, v).apply()
+
+    /** Screen mirroring picture: 0 = 720p, 1 = 1080p (default), 2 = full resolution. */
+    fun mirrorQuality(c: Context): Int = prefs(c).getInt(KEY_MIRROR_QUALITY, 1)
+    fun setMirrorQuality(c: Context, v: Int) = prefs(c).edit().putInt(KEY_MIRROR_QUALITY, v).apply()
+
+    /** Send this device's sound along when its screen is mirrored. On by default. */
+    fun mirrorAudio(c: Context): Boolean = prefs(c).getBoolean(KEY_MIRROR_AUDIO, true)
+    fun setMirrorAudio(c: Context, v: Boolean) = prefs(c).edit().putBoolean(KEY_MIRROR_AUDIO, v).apply()
 
     /** Developer option: use Wi-Fi Direct even with every device on the same Wi-Fi (for testing). */
     fun directAlways(c: Context): Boolean = prefs(c).getBoolean(KEY_DIRECT_ALWAYS, false)

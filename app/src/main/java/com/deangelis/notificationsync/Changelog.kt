@@ -6,6 +6,19 @@ object Changelog {
 
     val releases = listOf(
         Release(
+            "3.2",
+            listOf(
+                "New name and icon: Notification Sync is now Better Ecosystem Services",
+                "Screen mirroring: show a device's whole screen on another one, live, in either direction",
+                "Control the mirrored device by touch, with Back, Home and Recent apps buttons (turn on Remote control in Accessibility settings on the device being shown)",
+                "Its sound plays on the device you're watching from",
+                "Ask for another device's screen from here: it gets a notification to allow it",
+                "Picture quality in Settings → Screen mirroring: 720p, 1080p or the screen's full resolution",
+                "Works over the same Wi-Fi or Wi-Fi Direct, encrypted with your pairing code; never over the internet",
+                "With root (Developer options), sharing starts without Android's prompt and remote control switches itself on",
+            ),
+        ),
+        Release(
             "3.1",
             listOf(
                 "Wi-Fi Direct: when your devices can't find each other on a Wi-Fi network (public Wi-Fi, or no Wi-Fi at all), nearby devices now link up directly, with no router or internet",

@@ -138,6 +138,13 @@ object SyncEngine {
     }
 
     private val myId get() = SyncPrefs.deviceId(app)
+
+    /** The pairing key, for connections of their own (screen mirroring); null when not paired. */
+    fun cryptoOrNull(): Crypto? = crypto
+
+    /** Addresses [id] can be reached at without the internet: same Wi-Fi first, then Wi-Fi Direct. */
+    fun localAddresses(id: String): List<InetAddress> =
+        _status.value.links[id]?.let { listOfNotNull(it.host, it.direct) } ?: emptyList()
     private val myServiceName get() = "ns-${crypto!!.groupId}-${myId.take(8)}"
 
     @Synchronized
@@ -704,6 +711,7 @@ object SyncEngine {
             }
             "apps" -> onPeerApps(senderId, msg)
             "allow" -> onRemoteAllow(msg)
+            "screenReq", "screenOffer", "screenDeny", "screenEnd" -> ScreenMirror.onMessage(app, senderId, name, msg)
             // Another device couldn't reach us otherwise and is trying Wi-Fi Direct: try too.
             "direct" -> checkDirect(askedBy = senderId)
             "post" -> {

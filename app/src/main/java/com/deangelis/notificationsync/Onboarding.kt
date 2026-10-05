@@ -44,7 +44,7 @@ private val IntroPoints = listOf(
     IntroPoint(
         R.drawable.ic_devices,
         "Pair your devices once",
-        "Install Notification Sync on each device and enter the same pairing code in Settings → General. " +
+        "Install Better Ecosystem Services on each device and enter the same pairing code in Settings → General. " +
             "Every device with the code connects to all the others, for every service.",
     ),
     IntroPoint(
@@ -119,7 +119,7 @@ fun IntroScreen(onDone: () -> Unit, onBack: (() -> Unit)? = null) {
             )
             Spacer(Modifier.height(20.dp))
             Text(
-                "Welcome to Notification Sync",
+                "Welcome to Better Ecosystem Services",
                 style = MaterialTheme.typography.headlineSmall,
                 color = c.text,
                 textAlign = TextAlign.Center,
