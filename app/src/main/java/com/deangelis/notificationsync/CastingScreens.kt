@@ -19,11 +19,13 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -77,7 +79,13 @@ internal fun CastingScreen(tick: Int, onBack: () -> Unit, onOpenSettings: () -> 
     val devices = peers.values.filter { it.active }.sortedWith(
         compareBy({ !AppCast.canReach(it.id) }, { it.name.lowercase() })
     )
-    var target by remember(devices) { mutableStateOf(devices.firstOrNull { AppCast.canReach(it.id) }?.id) }
+    // Your pick stays put as peers/status refresh; it only changes if the chosen device disappears.
+    var target by rememberSaveable { mutableStateOf<String?>(null) }
+    LaunchedEffect(devices) {
+        if (target == null || devices.none { it.id == target }) {
+            target = devices.firstOrNull { AppCast.canReach(it.id) }?.id ?: devices.firstOrNull()?.id
+        }
+    }
     var tab by remember { mutableIntStateOf(0) } // 0 = my apps (cast there), 1 = their apps (bring here)
     var query by remember { mutableStateOf("") }
 

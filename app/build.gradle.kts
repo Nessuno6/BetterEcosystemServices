@@ -14,8 +14,8 @@ android {
         applicationId = "com.deangelis.notificationsync"
         minSdk = 36
         targetSdk = 37
-        versionCode = 13
-        versionName = "3.2"
+        versionCode = 14
+        versionName = "3.3"
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     }

@@ -51,16 +51,7 @@ object AppCast {
     /** Run [pkg] on [peer] and stream it there. */
     fun cast(ctx: Context, peer: String, peerName: String, pkg: String, label: String) {
         _error.value = null
-        startConsent(ctx, Session(UUID.randomUUID().toString(), peer, peerName, pkg, label), asked = false)
-    }
-
-    /** A media-projection token makes a trusted display the cast app renders on; then the service runs. */
-    private fun startConsent(ctx: Context, s: Session, asked: Boolean) {
-        val i = Intent(ctx, CaptureConsentActivity::class.java)
-            .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-            .putExtra("peer", s.peer).putExtra("name", s.peerName).putExtra("session", s.id)
-            .putExtra("asked", asked).putExtra("cast", true).putExtra("pkg", s.pkg).putExtra("label", s.appLabel)
-        ctx.startActivity(i)
+        AppCastService.start(ctx, Session(UUID.randomUUID().toString(), peer, peerName, pkg, label))
     }
 
     /** The cast app is running and [AppCastService] is listening on [port]. */
@@ -118,7 +109,7 @@ object AppCast {
                 Log.i(TAG, "$name asks to run $pkg here")
                 val s = Session(session, from, name, pkg, label)
                 if (!SyncPrefs.useRoot(ctx)) return failed(s, "needs root on ${deviceSelf(ctx)}", tellPeer = true)
-                startConsent(ctx, s, asked = true)
+                AppCastService.start(ctx, s)
             }
             "castOffer" -> {
                 val s = Session(session, from, name, "", msg.optString("label"))

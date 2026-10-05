@@ -6,6 +6,17 @@ object Changelog {
 
     val releases = listOf(
         Release(
+            "3.3",
+            listOf(
+                "App casting: send one of this device's apps to another device and use it there, on its own screen, while the rest of this device stays free",
+                "The app runs on a separate display and streams live to the other device, with full touch control and the navigation buttons",
+                "Pick a device, then \"Cast my app there\" (one of your apps) or \"Use its app here\" (one of theirs)",
+                "Needs root on the device that runs the app (Developer options → App casting)",
+                "Works over the same Wi-Fi or Wi-Fi Direct, encrypted with your pairing code; never over the internet",
+                "The device you pick for casting now stays selected as you browse apps",
+            ),
+        ),
+        Release(
             "3.2",
             listOf(
                 "New name and icon: Notification Sync is now Better Ecosystem Services",

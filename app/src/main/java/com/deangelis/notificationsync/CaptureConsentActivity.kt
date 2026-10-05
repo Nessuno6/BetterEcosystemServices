@@ -16,20 +16,13 @@ import androidx.activity.result.contract.ActivityResultContracts
 class CaptureConsentActivity : ComponentActivity() {
     private lateinit var session: ScreenMirror.Session
     private var asked = false
-    private var cast = false
-    private var pkg = ""
-    private var label = ""
-
-    private fun castSession() = AppCast.Session(session.id, session.peer, session.peerName, pkg, label)
 
     private val consent = registerForActivityResult(ActivityResultContracts.StartActivityForResult()) { r ->
         val data = r.data
         if (r.resultCode == Activity.RESULT_OK && data != null) {
-            if (cast) AppCastService.start(this, castSession(), r.resultCode, data)
-            else ScreenShareService.start(this, session, r.resultCode, data)
+            ScreenShareService.start(this, session, r.resultCode, data)
         } else {
-            if (cast) AppCast.failed(castSession(), "capture refused", tellPeer = asked)
-            else ScreenMirror.declined(session, asked)
+            ScreenMirror.declined(session, asked)
         }
         finish()
     }
@@ -43,9 +36,6 @@ class CaptureConsentActivity : ComponentActivity() {
             intent.getStringExtra("name") ?: "your device",
         )
         asked = intent.getBooleanExtra("asked", false)
-        cast = intent.getBooleanExtra("cast", false)
-        pkg = intent.getStringExtra("pkg") ?: ""
-        label = intent.getStringExtra("label") ?: "App"
         if (savedInstanceState != null) return // the prompt is already up
         val mpm = getSystemService(MediaProjectionManager::class.java)
         // The whole screen: picking a single app is App casting.
@@ -62,8 +52,7 @@ class CaptureConsentActivity : ComponentActivity() {
     }
 
     private fun launch(prompt: Intent) = runCatching { consent.launch(prompt) }.onFailure {
-        if (cast) AppCast.failed(castSession(), "couldn't start capture", tellPeer = asked)
-        else ScreenMirror.declined(session, asked)
+        ScreenMirror.declined(session, asked)
         finish()
     }
 }
