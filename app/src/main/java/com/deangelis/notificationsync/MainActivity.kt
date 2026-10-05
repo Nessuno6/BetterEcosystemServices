@@ -668,7 +668,8 @@ private fun SettingsScreen(
             "Sign in with the same Google account on both devices. With Automatic on, internet sync stays off " +
                 "on your trusted Wi-Fi networks (where devices sync locally) and switches on anywhere else, " +
                 "including public Wi-Fi, which usually keeps devices from seeing each other. " +
-                "Notifications stay encrypted with your pairing code: Firebase only passes along data it can't read.",
+                "Notifications stay encrypted with your pairing code: Firebase only passes along data it can't read, " +
+                "and never keeps it. Each one is deleted as soon as it arrives, or within 30 seconds.",
             key = "cloud-footer",
         )
 

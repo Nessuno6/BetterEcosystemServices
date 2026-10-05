@@ -11,6 +11,7 @@ object Changelog {
                 "Fixed: notifications now sync on public Wi-Fi (cafés, hotels, airports), which keeps devices from seeing each other",
                 "Trusted Wi-Fi networks: automatic internet sync stays off only on the networks you trust, like your home, and switches on everywhere else",
                 "Trust the Wi-Fi you're on with one tap, or add networks by name, in Settings → Internet sync",
+                "Privacy: internet sync never stores your notifications. They're only handed to devices that are online and deleted from Firebase within 30 seconds, delivered or not",
                 "Lower battery use: the app no longer holds a Firebase connection open while internet sync is off",
                 "Lower battery use: fast-updating persistent notifications (downloads, players, navigation) are sent at most once a second",
             ),

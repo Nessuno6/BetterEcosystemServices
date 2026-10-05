@@ -46,6 +46,11 @@ import java.util.concurrent.atomic.AtomicLong
  * Each device reads (and deletes) only its own inbox; a message for several devices is written
  * into each of their inboxes in one update.
  *   usage/{yyyy-MM}/{uid}                  = estimated bytes downloaded this month
+ *
+ * Notifications are never stored: the inbox is only a hand-off. A message is written only for
+ * devices connected right now (offline ones get a fresh snapshot when they're back), the sender
+ * deletes it after [IN_TRANSIT_MS] and the server does if the sender drops first, and anything
+ * older than [MAX_AGE_MS] found in an inbox is thrown away unread.
  */
 object CloudSync {
     private const val TAG = "NsCloud" // Samsung already logs under "CloudSync"
@@ -60,8 +65,11 @@ object CloudSync {
     /** Developer options password that lifts the limit for the signed-in account. */
     private const val DEV_PASSWORD = "Giovanni"
 
-    /** Undelivered messages older than this are deleted; a fresh snapshot replaces them anyway. */
-    private const val MAX_AGE_MS = 24 * 60 * 60 * 1000L
+    /** A message is deleted from Firebase this long after it's sent, read or not (delivery takes well under a second). */
+    private const val IN_TRANSIT_MS = 30_000L
+
+    /** Messages older than this are thrown away unread (a leftover; a fresh snapshot replaces them anyway). */
+    private const val MAX_AGE_MS = 2 * 60 * 1000L
 
     /** Rough per-message protocol overhead on top of the payload, for the usage estimate. */
     private const val OVERHEAD_BYTES = 300
@@ -124,6 +132,9 @@ object CloudSync {
     private var room: DatabaseReference? = null
     private var member: DatabaseReference? = null
     private var presence: DatabaseReference? = null
+    /** Device ids of this account connected to the relay right now. */
+    @Volatile private var online: Set<String> = emptySet()
+    @Volatile private var serverOffset = 0L
 
     private val main = Handler(Looper.getMainLooper())
     private val unreported = AtomicLong(0)
@@ -228,15 +239,30 @@ object CloudSync {
             override fun onCancelled(e: DatabaseError) {}
         })
 
-        // Drop anything that waited too long (the receiver gets a fresh snapshot instead).
-        inbox.orderByChild("t").endAt((System.currentTimeMillis() - MAX_AGE_MS).toDouble()).get()
-            .addOnSuccessListener { old -> old.children.forEach { it.ref.removeValue() } }
+        // Server clock minus ours, so message ages are right even if this device's clock is off.
+        listen(db.getReference(".info/serverTimeOffset"), object : ValueEventListener {
+            override fun onDataChange(s: DataSnapshot) {
+                serverOffset = s.getValue(Long::class.java) ?: 0L
+            }
+            override fun onCancelled(e: DatabaseError) {}
+        })
+
+        // Which of this account's devices are connected right now: only they are sent messages.
+        listen(db.getReference("presence").child(user.uid), object : ValueEventListener {
+            override fun onDataChange(s: DataSnapshot) {
+                online = s.children.mapNotNull { it.key }.toSet()
+            }
+            override fun onCancelled(e: DatabaseError) {}
+        })
 
         listen(inbox, object : ChildEventListener {
             override fun onChildAdded(s: DataSnapshot, previous: String?) {
                 val data = s.child("d").getValue(String::class.java)
                 s.ref.removeValue()
                 if (data == null) return
+                // A leftover from before: delete it unread, the sender's fresh snapshot replaces it.
+                val sent = s.child("t").getValue(Long::class.java) ?: 0L
+                if (System.currentTimeMillis() + serverOffset - sent > MAX_AGE_MS) return
                 count((data.length + OVERHEAD_BYTES) * ESTIMATE_MULTIPLIER)
                 runCatching { Base64.decode(data, Base64.NO_WRAP) }.getOrNull()?.let { deliver?.invoke(it) }
             }
@@ -382,6 +408,7 @@ object CloudSync {
         presence = null
         member = null
         room = null
+        online = emptySet()
         flushUsage()
         _state.update { it.copy(connected = false, members = emptyMap()) }
     }
@@ -411,17 +438,27 @@ object CloudSync {
     // --------------------------------------------------------------- sending
 
     /**
-     * Queues a sealed frame for the devices [to]; false if the relay isn't set up or there's no
-     * one to send to. Firebase retries while offline.
+     * Hands a sealed frame to those of the devices [to] that are connected right now; false if the
+     * relay isn't set up or none of them is. Nothing is kept for devices that are offline: they get
+     * a fresh snapshot when they're back.
      */
     fun send(frame: ByteArray, to: Collection<String>): Boolean {
         val r = room ?: return false
-        val targets = to.filter { it != myId }
+        val targets = to.filter { it != myId && it in online }
         if (targets.isEmpty()) return false
         val data = Base64.encodeToString(frame, Base64.NO_WRAP)
         val msg = mapOf("f" to myId, "d" to data, "t" to ServerValue.TIMESTAMP)
-        val updates = targets.associate { id -> "inbox/$id/${r.push().key}" to msg }
-        r.updateChildren(updates).addOnFailureListener { Log.w(TAG, "relay: send failed", it) }
+        val paths = targets.map { id -> "inbox/$id/${r.push().key}" }
+        // If we drop off before cleaning up below, the server deletes them for us.
+        paths.forEach { r.child(it).onDisconnect().removeValue() }
+        r.updateChildren(paths.associateWith { msg }).addOnFailureListener { Log.w(TAG, "relay: send failed", it) }
+        // The receiver deletes it on arrival; this makes sure it's gone even if it never arrives.
+        main.postDelayed({
+            paths.forEach {
+                r.child(it).removeValue()
+                r.child(it).onDisconnect().cancel()
+            }
+        }, IN_TRANSIT_MS)
         return true
     }
 
