@@ -7,6 +7,10 @@ import android.app.PendingIntent
 import android.app.Service
 import android.content.Context
 import android.content.Intent
+import android.app.ActivityOptions
+import android.content.pm.ServiceInfo
+import android.media.projection.MediaProjection
+import android.media.projection.MediaProjectionManager
 import android.hardware.display.DisplayManager
 import android.hardware.display.VirtualDisplay
 import android.media.MediaCodec
@@ -47,10 +51,11 @@ class AppCastService : Service() {
 
         @Volatile private var running: AppCastService? = null
 
-        fun start(ctx: Context, s: AppCast.Session) {
+        fun start(ctx: Context, s: AppCast.Session, resultCode: Int, data: Intent) {
             ContextCompat.startForegroundService(ctx, Intent(ctx, AppCastService::class.java)
                 .putExtra("peer", s.peer).putExtra("name", s.peerName).putExtra("session", s.id)
-                .putExtra("pkg", s.pkg).putExtra("label", s.appLabel))
+                .putExtra("pkg", s.pkg).putExtra("label", s.appLabel)
+                .putExtra("code", resultCode).putExtra("data", data))
         }
 
         fun stop(ctx: Context, tellPeer: Boolean = true) {
@@ -59,6 +64,7 @@ class AppCastService : Service() {
     }
 
     private lateinit var session: AppCast.Session
+    private var projection: MediaProjection? = null
     private var display: VirtualDisplay? = null
     private var displayId = -1
     private var encoder: MediaCodec? = null
@@ -86,15 +92,22 @@ class AppCastService : Service() {
             intent.getStringExtra("pkg") ?: return stopNow(startId),
             intent.getStringExtra("label") ?: "App",
         )
-        startForeground(NOTIFICATION_ID, notification(), android.content.pm.ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE)
+        startForeground(NOTIFICATION_ID, notification(), ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PROJECTION)
         running = this
         if (!SyncPrefs.useRoot(this)) {
             AppCast.failed(session, "needs root", tellPeer = true)
             return stopNow(startId)
         }
+        val data = intent.getParcelableExtra("data", Intent::class.java) ?: return stopNow(startId)
+        val p = getSystemService(MediaProjectionManager::class.java).getMediaProjection(intent.getIntExtra("code", 0), data)
+            ?: return stopNow(startId)
+        projection = p
+        p.registerCallback(object : MediaProjection.Callback() {
+            override fun onStop() = finish(tellPeer = true)
+        }, codecHandler)
         shell = Root.Shell()
         try {
-            startDisplay()
+            startDisplay(p)
             listen()
         } catch (e: Exception) {
             Log.e(TAG, "couldn't start cast", e)
@@ -133,35 +146,62 @@ class AppCastService : Service() {
         return even16(w * scale) to even16(h * scale)
     }
 
-    private fun startDisplay() {
+    private fun startDisplay(p: MediaProjection) {
         val (dw, dh, dpi) = pickSize()
         val (ew, eh) = encodedSize(dw, dh)
         val surface = newEncoder(ew, eh)
-        // A public, own-content display so only the cast app is on it; it stays off this device's screen.
+        // From the projection, so it's trusted: the cast app actually renders and takes focus. Blank
+        // (no auto-mirror) and public so the app's windows show, kept off this device's real screen.
         val flags = DisplayManager.VIRTUAL_DISPLAY_FLAG_PUBLIC or
-            DisplayManager.VIRTUAL_DISPLAY_FLAG_OWN_CONTENT_ONLY or
             DisplayManager.VIRTUAL_DISPLAY_FLAG_PRESENTATION
-        val vd = getSystemService(DisplayManager::class.java).createVirtualDisplay(
-            "App cast", dw, dh, dpi, surface, flags, null, codecHandler,
-        ) ?: throw IllegalStateException("couldn't create a display")
+        val vd = p.createVirtualDisplay("App cast", dw, dh, dpi, flags, surface, null, codecHandler)
+            ?: throw IllegalStateException("couldn't create a display")
         display = vd
         displayId = vd.display.displayId
         Log.i(TAG, "cast display #$displayId ${dw}x$dh, encoding ${ew}x$eh")
         launchApp()
     }
 
-    /** Launches the app onto the cast display as root, so it (not this app) is the launcher. */
+    /**
+     * Launches the app onto the cast display. We own the display, so we launch it ourselves with
+     * [ActivityOptions.setLaunchDisplayId]; root grants us the extra privilege to put another app's
+     * activity on a specific display from the background.
+     */
     private fun launchApp() {
-        val pm = packageManager
-        val launch = pm.getLaunchIntentForPackage(session.pkg)
-        val component = launch?.component?.flattenToShortString()
-        val sh = shell ?: return
-        if (component != null) {
-            sh.exec("am start --display $displayId --windowingMode 1 -n $component")
-        } else {
-            sh.exec("monkey --display $displayId -p ${session.pkg} 1")
+        val launch = packageManager.getLaunchIntentForPackage(session.pkg)?.apply {
+            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_MULTIPLE_TASK)
         }
+        if (launch == null) {
+            AppCast.failed(session, "app can't be opened", tellPeer = true)
+            finish(tellPeer = false)
+            return
+        }
+        val options = ActivityOptions.makeBasic().setLaunchDisplayId(displayId)
+        runCatching { startActivity(launch, options.toBundle()) }.onFailure {
+            val component = launch.component?.flattenToShortString() ?: session.pkg
+            shell?.exec("am start --display $displayId -n $component")
+        }
+        // Android only lets a system-level owner host another app on a captured display; confirm the
+        // app actually landed, and tell the user plainly instead of streaming a blank display.
+        codecHandler.postDelayed({
+            if (!finished && !appIsOnDisplay()) {
+                AppCast.failed(session, "this device can't run an app on a separate display", tellPeer = true)
+                finish(tellPeer = false)
+            }
+        }, 3500)
     }
+
+    /** True if the cast app has a task on our display (checked via root). */
+    private fun appIsOnDisplay(): Boolean = runCatching {
+        val out = java.io.ByteArrayOutputStream()
+        val p = ProcessBuilder("su", "-c", "dumpsys window displays").redirectErrorStream(true).start()
+        p.inputStream.copyTo(out); p.waitFor()
+        val text = out.toString()
+        val start = text.indexOf("mDisplayId=$displayId")
+        if (start < 0) return false
+        val end = text.indexOf("mDisplayId=", start + 10).let { if (it < 0) text.length else it }
+        text.substring(start, end).contains(session.pkg)
+    }.getOrDefault(false)
 
     private fun newEncoder(w: Int, h: Int): Surface {
         val bitrate = (w.toLong() * h * 6).coerceIn(3_000_000L, 20_000_000L).toInt()
@@ -339,6 +379,7 @@ class AppCastService : Service() {
             runCatching { display?.release() }
             runCatching { encoder?.stop() }
             runCatching { encoder?.release() }
+            runCatching { projection?.stop() }
             shell?.close()
             codecThread.quitSafely()
         }

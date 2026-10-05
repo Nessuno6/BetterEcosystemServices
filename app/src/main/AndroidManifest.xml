@@ -117,11 +117,7 @@
         <service
             android:name=".AppCastService"
             android:exported="false"
-            android:foregroundServiceType="specialUse">
-            <property
-                android:name="android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE"
-                android:value="Runs one of your apps on another of your devices (app casting)" />
-        </service>
+            android:foregroundServiceType="mediaProjection" />
 
         <receiver
             android:name=".StopAppCastReceiver"
