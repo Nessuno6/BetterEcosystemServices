@@ -41,6 +41,7 @@ object SyncPrefs {
     private const val KEY_APP_TARGETS = "app_targets"
     private const val KEY_TRUSTED_NETWORKS = "trusted_networks"
     private const val KEY_INTRO_SEEN = "intro_seen"
+    private const val KEY_BRIDGE_APPS = "bridge_apps"
 
     private fun prefs(c: Context): SharedPreferences =
         c.applicationContext.getSharedPreferences(FILE, Context.MODE_PRIVATE)
@@ -146,6 +147,17 @@ object SyncPrefs {
         val set = keepOnDismiss(c).toMutableSet()
         if (keep) set.add(pkg) else set.remove(pkg)
         prefs(c).edit().putStringSet(KEY_KEEP_ON_DISMISS, set).apply()
+    }
+
+    /** Apps seen re-posting other apps' notifications (like LiveBridge): their own keep-alive isn't synced. */
+    fun bridgeApps(c: Context): Set<String> = prefs(c).getStringSet(KEY_BRIDGE_APPS, emptySet())!!.toSet()
+
+    /** Remembers [pkg] as a bridge app; true if it's new. */
+    fun markBridgeApp(c: Context, pkg: String): Boolean {
+        val current = bridgeApps(c)
+        if (pkg in current) return false
+        prefs(c).edit().putStringSet(KEY_BRIDGE_APPS, current + pkg).apply()
+        return true
     }
 
     fun seen(c: Context): Set<String> = prefs(c).getStringSet(KEY_SEEN, emptySet())!!.toSet()

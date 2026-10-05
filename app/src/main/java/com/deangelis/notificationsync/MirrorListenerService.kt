@@ -50,6 +50,7 @@ class MirrorListenerService : NotificationListenerService() {
     override fun onNotificationPosted(sbn: StatusBarNotification) {
         // Debug sharing (consented on the other side): stream every app's notifications, not just synced ones.
         if (sbn.packageName != packageName) shareIfNeeded(sbn)
+        noteBridge(sbn)
         if (!shouldMirror(sbn)) return
         SyncPrefs.markSeen(this, sbn.packageName)
         if (sbn.packageName !in SyncPrefs.allowed(this)) return
@@ -202,6 +203,14 @@ class MirrorListenerService : NotificationListenerService() {
     private fun bridgedFrom(sbn: StatusBarNotification): String? =
         sbn.notification.contentIntent?.creatorPackage?.takeIf { it != sbn.packageName && it != "android" }
 
+    /**
+     * Learns which apps are bridges from their copies. The first time one is spotted, re-send the
+     * full set so its keep-alive notification, if it was already synced, disappears from the others.
+     */
+    private fun noteBridge(sbn: StatusBarNotification) {
+        if (bridgedFrom(sbn) != null && SyncPrefs.markBridgeApp(this, sbn.packageName)) SyncEngine.resync()
+    }
+
     /** The notifications [copy] was made from that are still showing: same tap action, or same app and text. */
     private fun sourcesOf(copy: StatusBarNotification, active: List<StatusBarNotification>): List<StatusBarNotification> {
         val app = bridgedFrom(copy) ?: return emptyList()
@@ -248,6 +257,7 @@ class MirrorListenerService : NotificationListenerService() {
         }
         val allowed = SyncPrefs.allowed(this)
         val active = runCatching { activeNotifications }.getOrNull() ?: return emptyList()
+        active.forEach(::noteBridge)
         val items = active
             .filter { shouldMirror(it) && it.packageName in allowed }
             .onEach { followPlayer(it) }
@@ -264,6 +274,9 @@ class MirrorListenerService : NotificationListenerService() {
         if (!SyncPrefs.syncEnabled(this)) return false
         val flags = sbn.notification.flags
         if (flags and Notification.FLAG_GROUP_SUMMARY != 0) return false
+        // A bridge app's own "keep me running" notification (e.g. LiveBridge's background mode)
+        // isn't something to see on another device; its copies of other apps' notifications are.
+        if (flags and Notification.FLAG_FOREGROUND_SERVICE != 0 && sbn.packageName in SyncPrefs.bridgeApps(this)) return false
         if (sbn.isOngoing || !sbn.isClearable) {
             // LOCAL_ONLY is ignored here: apps like Maps set it on navigation just to keep it off
             // watches, and persistent kinds are an explicit opt-in anyway.

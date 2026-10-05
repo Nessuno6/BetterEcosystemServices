@@ -10,6 +10,7 @@ object Changelog {
             listOf(
                 "Works with LiveBridge and similar apps that turn notifications into Live Updates: dismissing their copy on another device now dismisses the original notification it was made from",
                 "Fixed: a dismissed LiveBridge notification no longer bounces back on your other device when LiveBridge has already removed the original",
+                "LiveBridge's own \"background mode\" notification is no longer synced to your other devices",
             ),
         ),
         Release(
