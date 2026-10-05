@@ -1,0 +1,23 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- From New icons/ic_screen_mirroring.svg. -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="24dp"
+    android:height="24dp"
+    android:viewportWidth="24"
+    android:viewportHeight="24">
+    <path
+        android:pathData="M7.75 7V5.75a2 2 0 0 1 2-2h9.5a2 2 0 0 1 2 2v6.5a2 2 0 0 1-2 2H12"
+        android:strokeColor="#FF000000"
+        android:strokeWidth="1.5"
+        android:strokeLineCap="round"
+        android:strokeLineJoin="round" />
+    <path
+        android:pathData="M4.5,9.25h3.5a1.75,1.75 0 0,1 1.75,1.75v7.5a1.75,1.75 0 0,1 -1.75,1.75h-3.5a1.75,1.75 0 0,1 -1.75,-1.75v-7.5a1.75,1.75 0 0,1 1.75,-1.75Z"
+        android:strokeColor="#FF000000"
+        android:strokeWidth="1.5"
+        android:strokeLineCap="round"
+        android:strokeLineJoin="round" />
+    <path
+        android:pathData="M14.75,6.25h2a0.75,0.75 0 0,1 0.75,0.75v3.75a0.75,0.75 0 0,1 -0.75,0.75h-2a0.75,0.75 0 0,1 -0.75,-0.75v-3.75a0.75,0.75 0 0,1 0.75,-0.75Z"
+        android:fillColor="#FF000000" />
+</vector>

@@ -43,12 +43,18 @@ private data class IntroPoint(@DrawableRes val icon: Int, val title: String, val
 private val IntroPoints = listOf(
     IntroPoint(
         R.drawable.ic_devices,
-        "Pair your devices",
-        "Install Notification Sync on each device and enter the same pairing code. Every device with " +
-            "the code syncs with all the others.",
+        "Pair your devices once",
+        "Install Notification Sync on each device and enter the same pairing code in Settings → General. " +
+            "Every device with the code connects to all the others, for every service.",
     ),
     IntroPoint(
-        R.drawable.ic_stat_sync,
+        R.drawable.ic_home,
+        "Pick a service on Home",
+        "Notification sync is ready now; screen mirroring and app casting are on the way. Each service " +
+            "explains itself on its page and has its own settings.",
+    ),
+    IntroPoint(
+        R.drawable.ic_notification_sync,
         "Choose what to sync",
         "Only the apps you turn on in Apps to sync are shared. Reply to chats, control music and " +
             "dismiss notifications from whichever device is in your hand.",
@@ -74,7 +80,7 @@ private val IntroPoints = listOf(
 )
 
 /**
- * How the app works, shown once on first launch ([onDone] = "Start") and again from Settings →
+ * How the app works, shown once on first launch ([onDone] = "Start") and again from About →
  * How it works, where [onBack] adds the back arrow.
  */
 @Composable
@@ -114,7 +120,7 @@ fun IntroScreen(onDone: () -> Unit, onBack: (() -> Unit)? = null) {
             )
             Spacer(Modifier.height(8.dp))
             Text(
-                "Your notifications, on all your devices",
+                "Your devices, working together",
                 style = MaterialTheme.typography.bodyLarge,
                 color = c.textSecondary,
                 textAlign = TextAlign.Center,

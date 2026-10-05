@@ -42,6 +42,7 @@ object SyncPrefs {
     private const val KEY_TRUSTED_NETWORKS = "trusted_networks"
     private const val KEY_INTRO_SEEN = "intro_seen"
     private const val KEY_BRIDGE_APPS = "bridge_apps"
+    private const val KEY_USE_ROOT = "use_root"
 
     private fun prefs(c: Context): SharedPreferences =
         c.applicationContext.getSharedPreferences(FILE, Context.MODE_PRIVATE)
@@ -238,6 +239,10 @@ object SyncPrefs {
     /** Unlocked by tapping the version 7 times, like Android's build number. */
     fun devOptions(c: Context): Boolean = prefs(c).getBoolean(KEY_DEV_OPTIONS, false)
     fun setDevOptions(c: Context, v: Boolean) = prefs(c).edit().putBoolean(KEY_DEV_OPTIONS, v).apply()
+
+    /** Developer option: let screen mirroring and app casting use root (granted by the root manager). */
+    fun useRoot(c: Context): Boolean = prefs(c).getBoolean(KEY_USE_ROOT, false)
+    fun setUseRoot(c: Context, v: Boolean) = prefs(c).edit().putBoolean(KEY_USE_ROOT, v).apply()
 
     fun showSystemApps(c: Context): Boolean = prefs(c).getBoolean(KEY_SHOW_SYSTEM, false)
     fun setShowSystemApps(c: Context, v: Boolean) = prefs(c).edit().putBoolean(KEY_SHOW_SYSTEM, v).apply()

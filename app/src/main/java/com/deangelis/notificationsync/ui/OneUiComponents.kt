@@ -228,11 +228,12 @@ fun groupShape(index: Int, count: Int): Shape {
     return RoundedCornerShape(topStart = top, topEnd = top, bottomStart = bottom, bottomEnd = bottom)
 }
 
+/** A hairline between rows; [start] lines it up with the text when rows have a leading icon. */
 @Composable
-fun GroupDivider(inset: Dp = RowPaddingH) {
+fun GroupDivider(inset: Dp = RowPaddingH, start: Dp = inset) {
     Box(
         Modifier
-            .padding(horizontal = inset)
+            .padding(start = start, end = inset)
             .fillMaxWidth()
             .height(1.dp)
             .background(OneUi.colors.divider)
@@ -577,7 +578,8 @@ fun OneUiCheckboxRow(text: String, checked: Boolean, onCheckedChange: (Boolean) 
     }
 }
 
-data class OneUiTab(val key: String, val label: String, @DrawableRes val icon: Int)
+/** A top-level tab; [selectedIcon] (a filled variant, if there is one) replaces [icon] while selected. */
+data class OneUiTab(val key: String, val label: String, @DrawableRes val icon: Int, @DrawableRes val selectedIcon: Int = icon)
 
 /**
  * One UI bottom navigation: a floating pill holding the top-level tabs; the selected tab sits in
@@ -621,7 +623,7 @@ fun OneUiBottomBar(tabs: List<OneUiTab>, selected: String, onSelect: (String) ->
                     .padding(horizontal = when { tabs.size > 4 -> 15.dp; tabs.size > 3 -> 22.dp; else -> 30.dp }),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
-                Icon(painterResource(tab.icon), tab.label, tint = tint, modifier = Modifier.size(24.dp))
+                Icon(painterResource(if (isSelected) tab.selectedIcon else tab.icon), tab.label, tint = tint, modifier = Modifier.size(24.dp))
             }
         }
     }
@@ -665,7 +667,7 @@ fun OneUiNavRail(tabs: List<OneUiTab>, selected: String, onSelect: (String) -> U
                         .size(56.dp),
                     contentAlignment = Alignment.Center,
                 ) {
-                    Icon(painterResource(tab.icon), tab.label, tint = tint, modifier = Modifier.size(24.dp))
+                    Icon(painterResource(if (isSelected) tab.selectedIcon else tab.icon), tab.label, tint = tint, modifier = Modifier.size(24.dp))
                 }
             }
         }

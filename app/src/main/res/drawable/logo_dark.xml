@@ -1,5 +1,5 @@
 <?xml version="1.0" encoding="utf-8"?>
-<!-- Generated from the notif-sync-*.svg sources in design/icons. -->
+<!-- In-app logo; glyph from New icons/ic_launcher_foreground.svg. -->
 <vector xmlns:android="http://schemas.android.com/apk/res/android"
     xmlns:aapt="http://schemas.android.com/aapt"
     android:width="72dp"
@@ -20,58 +20,24 @@
         </aapt:attr>
     </path>
     <group
-        android:translateX="88"
-        android:translateY="101"
-        android:scaleX="13.33"
-        android:scaleY="13.33">
+        android:translateX="4"
+        android:translateY="4"
+        android:scaleX="21"
+        android:scaleY="21">
         <path
-            android:fillColor="#00000000"
+            android:pathData="M8.125,7h2a1.5,1.5 0 0,1 1.5,1.5v5.5a1.5,1.5 0 0,1 -1.5,1.5h-2a1.5,1.5 0 0,1 -1.5,-1.5v-5.5a1.5,1.5 0 0,1 1.5,-1.5Z"
             android:strokeColor="#FF6A98FF"
             android:strokeWidth="1.8"
             android:strokeLineCap="round"
-            android:strokeLineJoin="round"
-            android:pathData="M9.5,6.2C6.9,6.2 5,8.3 5,10.8V13.9L3.8,16C3.5,16.6 3.9,17.3 4.6,17.3H14.4C15.1,17.3 15.5,16.6 15.2,16L14,13.9V10.8C14,8.3 12.1,6.2 9.5,6.2Z" />
+            android:strokeLineJoin="round" />
         <path
-            android:fillColor="#00000000"
+            android:pathData="M10.875,11.5h5a1.5,1.5 0 0,1 1.5,1.5v2.5a1.5,1.5 0 0,1 -1.5,1.5h-5a1.5,1.5 0 0,1 -1.5,-1.5v-2.5a1.5,1.5 0 0,1 1.5,-1.5Z"
             android:strokeColor="#FF6A98FF"
             android:strokeWidth="1.8"
             android:strokeLineCap="round"
-            android:strokeLineJoin="round"
-            android:pathData="M9.5,6.2V4.9" />
+            android:strokeLineJoin="round" />
         <path
-            android:fillColor="#00000000"
-            android:strokeColor="#FF6A98FF"
-            android:strokeWidth="1.8"
-            android:strokeLineCap="round"
-            android:strokeLineJoin="round"
-            android:pathData="M7.6,19.6C8,20.4 8.7,20.8 9.5,20.8S11,20.4 11.4,19.6" />
-        <path
-            android:fillColor="#00000000"
-            android:strokeColor="#FF8CC4FF"
-            android:strokeWidth="1.8"
-            android:strokeLineCap="round"
-            android:strokeLineJoin="round"
-            android:pathData="M15,6.2A3.2,3.2 0,0 1,20.46 3.94" />
-        <path
-            android:fillColor="#00000000"
-            android:strokeColor="#FF8CC4FF"
-            android:strokeWidth="1.8"
-            android:strokeLineCap="round"
-            android:strokeLineJoin="round"
-            android:pathData="M18.96,3.94H20.46V2.44" />
-        <path
-            android:fillColor="#00000000"
-            android:strokeColor="#FF8CC4FF"
-            android:strokeWidth="1.8"
-            android:strokeLineCap="round"
-            android:strokeLineJoin="round"
-            android:pathData="M21.4,6.2A3.2,3.2 0,0 1,15.94 8.46" />
-        <path
-            android:fillColor="#00000000"
-            android:strokeColor="#FF8CC4FF"
-            android:strokeWidth="1.8"
-            android:strokeLineCap="round"
-            android:strokeLineJoin="round"
-            android:pathData="M17.44,8.46H15.94V9.96" />
+            android:pathData="M9.375,11.5h2.25v4h-2.25Z"
+            android:fillColor="#FF6A98FF" />
     </group>
 </vector>

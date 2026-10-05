@@ -12,7 +12,7 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 
 /**
- * Optional lock in front of the app (Settings → Security). Fingerprint or face, with the screen
+ * Optional lock in front of the app (Settings → General → Security). Fingerprint or face, with the screen
  * lock as fallback. The app locks again whenever it leaves the screen.
  */
 object AppLock {

@@ -1,10 +1,22 @@
 package com.deangelis.notificationsync
 
-/** What changed in each release, newest first. Shown when the version row in Settings is tapped. */
+/** What changed in each release, newest first. Shown from About → Changelog. */
 object Changelog {
     data class Release(val version: String, val changes: List<String>)
 
     val releases = listOf(
+        Release(
+            "3.0",
+            listOf(
+                "New home: the app is now a set of services for your devices, starting with Notification sync, with Screen mirroring and App casting coming next",
+                "New bottom bar: Settings, Home and About (plus Developer when it's on)",
+                "Each service has its own page explaining what it does, with its options right below",
+                "Settings split into General (pairing, devices, app lock, internet sync) and a page for each service",
+                "Developer options split the same way, with a new root access option for screen mirroring and app casting on rooted devices",
+                "One changelog, in About",
+                "New icons and app logo",
+            ),
+        ),
         Release(
             "2.0",
             listOf(
