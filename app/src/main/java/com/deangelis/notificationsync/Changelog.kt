@@ -6,6 +6,14 @@ object Changelog {
 
     val releases = listOf(
         Release(
+            "3.3.2",
+            listOf(
+                "Fixed: devices that lost each other (often after casting) now reconnect on their own instead of staying disconnected",
+                "Fixed: a leftover Wi-Fi Direct link could stay open in the background after the app updated or restarted, slowing down your Wi-Fi; it's now closed when it isn't needed",
+                "Casting and mirroring use less Wi-Fi bandwidth, so your devices' other traffic keeps flowing while you stream",
+            ),
+        ),
+        Release(
             "3.3.1",
             listOf(
                 "Fixed: the app no longer crashes when you cast another app while one is already being cast",

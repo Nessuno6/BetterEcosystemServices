@@ -62,6 +62,9 @@ object SyncEngine {
     /** Wait this long after a trigger before trying Wi-Fi Direct, so mDNS gets to find the Wi-Fi route first. */
     private const val DIRECT_CHECK_DELAY_MS = 8_000L
 
+    /** After a device stops answering on Wi-Fi, how long to keep retrying it before trying Wi-Fi Direct. */
+    private const val LAN_DROP_DIRECT_DELAY_MS = 20_000L
+
     /** After another device asks us to link directly, keep the link at least this long. */
     private const val DIRECT_ASKED_HOLD_MS = 5 * 60_000L
 
@@ -189,6 +192,8 @@ object SyncEngine {
             runCatching { app.getSystemService(ConnectivityManager::class.java).unregisterNetworkCallback(it) }
         }
         networkCallback = null
+        reconnects.values.forEach { it.cancel(false) }
+        reconnects.clear()
         stopDiscovery()
         registration?.let { runCatching { nsd?.unregisterService(it) } }
         registration = null
@@ -448,10 +453,46 @@ object SyncEngine {
                 lastError = if (CloudSync.state.value.connected) null else "Can't reach $name: ${e.message}",
             )
         }
-        // Lost the LAN route: scan again to re-find it, and fall back to Wi-Fi Direct if it's gone.
-        ensureDiscovery()
-        scheduleDirectCheck()
+        // Lost the LAN route. The device usually comes back at the same address (a brief Wi-Fi stall),
+        // which mDNS won't report again, so keep knocking there; also rescan in case it moved, and
+        // fall back to Wi-Fi Direct if it's really gone.
+        scheduleReconnect(id, link.host, link.port)
+        rediscoverSoon()
+        // Most drops are a few seconds' Wi-Fi stall that the retries above ride out; only then try
+        // Wi-Fi Direct, which splits the radio between two channels while it's up.
+        scheduleDirectCheck(LAN_DROP_DIRECT_DELAY_MS)
         false
+    }
+
+    /** Devices that dropped off this network, being retried at their last address. */
+    private val reconnects = java.util.concurrent.ConcurrentHashMap<String, java.util.concurrent.ScheduledFuture<*>>()
+
+    /**
+     * Says hello to [id] at its last address with backoff (3 s, 6 s, 12 s… then every minute, for
+     * about a quarter of an hour) until it answers; its reply restores the link.
+     */
+    private fun scheduleReconnect(id: String, host: InetAddress, port: Int, attempt: Int = 0) {
+        if (!_status.value.running || attempt > 20) { reconnects.remove(id); return }
+        if (attempt == 0) reconnects.remove(id)?.cancel(false)
+        val delay = (3_000L shl attempt.coerceAtMost(4)).coerceAtMost(60_000L)
+        reconnects[id] = timeouts.schedule({
+            if (_status.value.links[id]?.host != null) {
+                reconnects.remove(id)
+            } else {
+                helloAt(host, port)
+                scheduleReconnect(id, host, port, attempt + 1)
+            }
+        }, delay, TimeUnit.MILLISECONDS)
+    }
+
+    @Volatile private var lastRediscover = 0L
+
+    /** A fresh mDNS scan (forgetting what it already reported), at most every 30 s. */
+    private fun rediscoverSoon() {
+        val now = System.currentTimeMillis()
+        if (now - lastRediscover < 30_000) return
+        lastRediscover = now
+        io.execute { rediscover() }
     }
 
     private fun sendDirect(id: String, link: Link, frame: ByteArray, type: String): Boolean = link.direct != null && try {

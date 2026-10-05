@@ -101,7 +101,8 @@ object CastServer {
     }
 
     private fun configureEncoder(codec: MediaCodec, w: Int, h: Int): Surface {
-        val bitrate = (w.toLong() * h * 6).coerceIn(3_000_000L, 20_000_000L).toInt()
+        // Capped at 12 Mbit/s: more saturates home Wi-Fi and stalls the devices' other traffic.
+        val bitrate = (w.toLong() * h * 4).coerceIn(3_000_000L, 12_000_000L).toInt()
         val format = MediaFormat.createVideoFormat(MediaFormat.MIMETYPE_VIDEO_AVC, w, h).apply {
             setInteger(MediaFormat.KEY_COLOR_FORMAT, MediaCodecInfo.CodecCapabilities.COLOR_FormatSurface)
             setInteger(MediaFormat.KEY_BIT_RATE, bitrate)

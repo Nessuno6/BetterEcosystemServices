@@ -131,6 +131,7 @@ object WifiDirect {
             )
         }
         refresh()
+        adoptExisting()
     }
 
     /** Unpaired or stopping: leave our group and release everything. */
@@ -247,7 +248,11 @@ object WifiDirect {
         Log.w(TAG, "$what failed ($reason)")
         when (reason) {
             // Wi-Fi Direct is in use by something else (Quick Share, Smart View…): don't fight it.
-            WifiP2pManager.BUSY -> setPhase(Phase.Busy, error = "Wi-Fi Direct is in use by another app")
+            WifiP2pManager.BUSY -> {
+                setPhase(Phase.Busy, error = "Wi-Fi Direct is in use by another app")
+                // Often it's our own group, left over from before: then it's not busy at all.
+                adoptExisting()
+            }
             WifiP2pManager.P2P_UNSUPPORTED -> setPhase(Phase.Off, error = "This device doesn't support Wi-Fi Direct")
             else -> if (what == "join" && System.currentTimeMillis() < windowEnd) {
                 // Retried by retryJoin.
@@ -306,8 +311,34 @@ object WifiDirect {
         }
     }
 
+    /**
+     * Our group: matched by name, or by password, because Android sometimes reports the group's
+     * name as empty to the device hosting it.
+     */
+    private fun isOurs(group: WifiP2pGroup?): Boolean =
+        group != null && (group.networkName == name || (!group.passphrase.isNullOrEmpty() && group.passphrase == passphrase))
+
+    /**
+     * A group of ours may still be up from before the app restarted or updated, with nothing
+     * managing it (it keeps the Wi-Fi radio split between two channels). Take it back over, so it's
+     * used while needed and closed when it isn't.
+     */
+    @Suppress("MissingPermission") // checked just below
+    private fun adoptExisting() {
+        val m = manager ?: return
+        if (!hasPermission(app)) return
+        m.requestConnectionInfo(channel) { info ->
+            m.requestGroupInfo(channel) { group ->
+                if (info?.groupFormed == true && isOurs(group)) {
+                    Log.i(TAG, "found our group still up, taking it over")
+                    onConnection(info, group)
+                }
+            }
+        }
+    }
+
     private fun onConnection(info: WifiP2pInfo?, group: WifiP2pGroup?) {
-        val ours = group != null && group.networkName == name
+        val ours = isOurs(group)
         val phase = _state.value.phase
         when {
             info?.groupFormed == true && ours && info.isGroupOwner -> {

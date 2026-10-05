@@ -180,7 +180,8 @@ class ScreenShareService : Service() {
 
     /** Creates and starts an encoder for [w]×[h]; returns it with its input surface. */
     private fun newEncoder(w: Int, h: Int): Pair<MediaCodec, Surface> {
-        val bitrate = (w.toLong() * h * 6).coerceIn(4_000_000L, 20_000_000L).toInt() // ~12 Mbit/s at 1080p
+        // Capped at 12 Mbit/s: more saturates home Wi-Fi and stalls the devices' other traffic.
+        val bitrate = (w.toLong() * h * 5).coerceIn(4_000_000L, 12_000_000L).toInt() // ~10 Mbit/s at 1080p
         val format = MediaFormat.createVideoFormat(MediaFormat.MIMETYPE_VIDEO_AVC, w, h).apply {
             setInteger(MediaFormat.KEY_COLOR_FORMAT, MediaCodecInfo.CodecCapabilities.COLOR_FormatSurface)
             setInteger(MediaFormat.KEY_BIT_RATE, bitrate)
