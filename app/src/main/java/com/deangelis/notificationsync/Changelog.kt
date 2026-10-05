@@ -6,6 +6,13 @@ object Changelog {
 
     val releases = listOf(
         Release(
+            "2.0",
+            listOf(
+                "Works with LiveBridge and similar apps that turn notifications into Live Updates: dismissing their copy on another device now dismisses the original notification it was made from",
+                "Fixed: a dismissed LiveBridge notification no longer bounces back on your other device when LiveBridge has already removed the original",
+            ),
+        ),
+        Release(
             "1.9",
             listOf(
                 "Fixed: notifications now sync on public Wi-Fi (cafés, hotels, airports), which keeps devices from seeing each other",

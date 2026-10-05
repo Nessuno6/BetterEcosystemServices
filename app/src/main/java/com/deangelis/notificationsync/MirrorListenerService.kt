@@ -170,15 +170,50 @@ class MirrorListenerService : NotificationListenerService() {
      * The peer's user dismissed our notification over there. Persistent ones are only as
      * dismissible as here: if the system refused (calls, media, some services), re-send it so the
      * mirror comes back.
+     *
+     * A bridged copy (see [bridgedFrom]) is dismissed through the notification it copied, as if
+     * the user had dismissed that one here: the bridge app then removes its copy itself. If the
+     * original is already gone (LiveBridge's "Remove original message"), the copy is hidden instead.
      */
     fun dismissOriginal(key: String) {
         if (key.isEmpty()) return
+        val active = runCatching { activeNotifications.toList() }.getOrNull().orEmpty()
+        val copy = active.firstOrNull { it.key == key }?.takeIf { bridgedFrom(it) != null }
+        copy?.let { c -> sourcesOf(c, active).forEach { runCatching { cancelNotification(it.key) } } }
         runCatching { cancelNotification(key) }
-        android.os.Handler(mainLooper).postDelayed({
+        handler.postDelayed({
             val sbn = runCatching { activeNotifications }.getOrNull()?.firstOrNull { it.key == key } ?: return@postDelayed
+            if (copy != null) {
+                // Bridges post their copies as ongoing Live Updates, which listeners can't cancel,
+                // but can snooze. The copy follows its original anyway, so this is what "dismissed" means.
+                runCatching { snoozeNotification(key, BRIDGE_SNOOZE_MS) }
+                return@postDelayed
+            }
             synchronized(sent) { sent.remove(key) }
             if (shouldMirror(sbn) && sbn.packageName in SyncPrefs.allowed(this)) forward(sbn)
         }, 800)
+    }
+
+    /**
+     * The app whose notification [sbn] is a copy of, or null. Bridges like LiveBridge re-post another
+     * app's notification (to make it a Live Update) and keep its tap action, a PendingIntent that
+     * only the original app could have created.
+     */
+    private fun bridgedFrom(sbn: StatusBarNotification): String? =
+        sbn.notification.contentIntent?.creatorPackage?.takeIf { it != sbn.packageName && it != "android" }
+
+    /** The notifications [copy] was made from that are still showing: same tap action, or same app and text. */
+    private fun sourcesOf(copy: StatusBarNotification, active: List<StatusBarNotification>): List<StatusBarNotification> {
+        val app = bridgedFrom(copy) ?: return emptyList()
+        val n = copy.notification
+        fun text(s: StatusBarNotification, k: String) = s.notification.extras.getCharSequence(k)?.toString()
+        return active.filter { s ->
+            s.packageName == app && s.notification.flags and Notification.FLAG_GROUP_SUMMARY == 0 && (
+                s.notification.contentIntent == n.contentIntent ||
+                    (text(s, Notification.EXTRA_TITLE) == text(copy, Notification.EXTRA_TITLE) &&
+                        text(s, Notification.EXTRA_TEXT) == text(copy, Notification.EXTRA_TEXT))
+                )
+        }
     }
 
     /**
@@ -243,6 +278,9 @@ class MirrorListenerService : NotificationListenerService() {
             private set
 
         private const val ONGOING_INTERVAL_MS = 1000L
+
+        /** How long a dismissed bridged copy stays hidden; LiveBridge drops its copies after 72 h anyway. */
+        private const val BRIDGE_SNOOZE_MS = 72 * 60 * 60 * 1000L
 
         // Swiping a whole group away reaches each child as GROUP_SUMMARY_CANCELED.
         private val USER_DISMISS_REASONS = setOf(REASON_CANCEL, REASON_CLICK, REASON_CANCEL_ALL, REASON_GROUP_SUMMARY_CANCELED)
