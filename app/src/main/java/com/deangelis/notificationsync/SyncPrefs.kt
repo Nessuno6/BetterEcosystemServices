@@ -40,6 +40,7 @@ object SyncPrefs {
     private const val KEY_SHARED_WITH = "shared_with"
     private const val KEY_APP_TARGETS = "app_targets"
     private const val KEY_TRUSTED_NETWORKS = "trusted_networks"
+    private const val KEY_INTRO_SEEN = "intro_seen"
 
     private fun prefs(c: Context): SharedPreferences =
         c.applicationContext.getSharedPreferences(FILE, Context.MODE_PRIVATE)
@@ -63,6 +64,15 @@ object SyncPrefs {
             if (secret == null) remove(KEY_SECRET) else putString(KEY_SECRET, secret)
         }.apply()
     }
+
+    /**
+     * The how-it-works intro was shown. Anyone who already paired or picked apps (updating from an
+     * older version) knows the app, so they count as having seen it.
+     */
+    fun introSeen(c: Context): Boolean =
+        prefs(c).getBoolean(KEY_INTRO_SEEN, false) || secret(c) != null || allowed(c).isNotEmpty()
+
+    fun setIntroSeen(c: Context) = prefs(c).edit().putBoolean(KEY_INTRO_SEEN, true).apply()
 
     fun syncEnabled(c: Context): Boolean = prefs(c).getBoolean(KEY_ENABLED, true)
     fun setSyncEnabled(c: Context, v: Boolean) = prefs(c).edit().putBoolean(KEY_ENABLED, v).apply()

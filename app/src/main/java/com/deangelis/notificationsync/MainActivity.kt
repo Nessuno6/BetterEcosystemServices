@@ -148,7 +148,16 @@ class MainActivity : ComponentActivity() {
         setContent {
             NotificationSyncTheme {
                 val locked by AppLock.locked.collectAsState()
-                if (locked) LockScreen(resumeTick.intValue) else App(resumeTick.intValue)
+                // First launch: explain how the app works before anything else.
+                var introSeen by remember { mutableStateOf(SyncPrefs.introSeen(this)) }
+                when {
+                    locked -> LockScreen(resumeTick.intValue)
+                    !introSeen -> IntroScreen(onDone = {
+                        SyncPrefs.setIntroSeen(this)
+                        introSeen = true
+                    })
+                    else -> App(resumeTick.intValue)
+                }
             }
         }
     }
@@ -238,7 +247,7 @@ private fun App(tick: Int) {
     val topLevel = tabs.any { it.key == screen }
     // Detail screens return to the tab (or screen) they were opened from.
     fun parentOf(s: String) = when (s) {
-        "changelog", "networks" -> "settings"
+        "changelog", "networks", "intro" -> "settings"
         "notifaccess" -> "developer"
         "sharedfolder" -> "notifaccess"
         else -> "main"
@@ -293,8 +302,10 @@ private fun App(tick: Int) {
                     devOptions = devOptions,
                     onOpenChangelog = { screen = "changelog" },
                     onOpenNetworks = { screen = "networks" },
+                    onOpenIntro = { screen = "intro" },
                     onDevOptionsEnabled = { devOptions = true },
                 )
+                "intro" -> IntroScreen(onDone = { screen = "settings" }, onBack = { screen = "settings" })
                 "changelog" -> ChangelogScreen(onBack = { screen = "settings" })
                 "networks" -> TrustedNetworksScreen(tick, onBack = { screen = "settings" })
                 "developer" -> DeveloperScreen(
@@ -394,6 +405,7 @@ private fun SettingsScreen(
     devOptions: Boolean,
     onOpenChangelog: () -> Unit,
     onOpenNetworks: () -> Unit,
+    onOpenIntro: () -> Unit,
     onDevOptionsEnabled: () -> Unit,
 ) {
     val ctx = LocalContext.current
@@ -720,6 +732,15 @@ private fun SettingsScreen(
                         color = c.textSecondary,
                     )
                 }
+                GroupDivider()
+                OneUiRow(
+                    title = "How it works",
+                    summary = "Pairing, syncing on Wi-Fi and over the internet, and privacy",
+                    onClick = onOpenIntro,
+                    trailing = {
+                        Icon(painterResource(R.drawable.ic_chevron), null, tint = c.textSecondary, modifier = Modifier.size(20.dp))
+                    },
+                )
                 GroupDivider()
                 OneUiRow(
                     title = "Version",
