@@ -182,8 +182,11 @@ object Mirror {
     fun appIcon(ctx: Context, pkg: String): Drawable? =
         runCatching { ctx.packageManager.getApplicationIcon(pkg) }.getOrNull()
 
+    /** Encoded app icons: they rarely change, and re-encoding one to PNG for every post is wasted work. */
+    private val appIcons = ConcurrentHashMap<String, String>()
+
     private fun appIconBase64(ctx: Context, pkg: String): String? =
-        appIcon(ctx, pkg)?.let { drawableToBase64(it, 128) }
+        appIcons[pkg] ?: appIcon(ctx, pkg)?.let { drawableToBase64(it, 128) }?.also { appIcons[pkg] = it }
 
     private fun iconToBase64(ctx: Context, icon: Icon, size: Int): String? =
         runCatching { icon.loadDrawable(ctx)?.let { drawableToBase64(it, size) } }.getOrNull()

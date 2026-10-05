@@ -39,6 +39,7 @@ object SyncPrefs {
     private const val KEY_HISTORY = "keep_history"
     private const val KEY_SHARED_WITH = "shared_with"
     private const val KEY_APP_TARGETS = "app_targets"
+    private const val KEY_TRUSTED_NETWORKS = "trusted_networks"
 
     private fun prefs(c: Context): SharedPreferences =
         c.applicationContext.getSharedPreferences(FILE, Context.MODE_PRIVATE)
@@ -196,7 +197,19 @@ object SyncPrefs {
     fun cloudSync(c: Context): Boolean = prefs(c).getBoolean(KEY_CLOUD_SYNC, false)
     fun setCloudSync(c: Context, v: Boolean) = prefs(c).edit().putBoolean(KEY_CLOUD_SYNC, v).apply()
 
-    /** Automatic internet sync: off while on Wi-Fi (LAN handles it), on when off Wi-Fi. Overrides [cloudSync]. */
+    /**
+     * Wi-Fi networks (by name) where the devices can reach each other directly. On any other
+     * network — public Wi-Fi usually isolates its clients — automatic internet sync stays on.
+     */
+    fun trustedNetworks(c: Context): Set<String> = prefs(c).getStringSet(KEY_TRUSTED_NETWORKS, emptySet())!!.toSet()
+
+    fun setTrustedNetwork(c: Context, ssid: String, trusted: Boolean) {
+        val set = trustedNetworks(c).toMutableSet()
+        if (trusted) set.add(ssid) else set.remove(ssid)
+        prefs(c).edit().putStringSet(KEY_TRUSTED_NETWORKS, set).apply()
+    }
+
+    /** Automatic internet sync: off on a trusted Wi-Fi (LAN handles it), on anywhere else. Overrides [cloudSync]. */
     fun autoCloud(c: Context): Boolean = prefs(c).getBoolean(KEY_AUTO_CLOUD, true)
     fun setAutoCloud(c: Context, v: Boolean) = prefs(c).edit().putBoolean(KEY_AUTO_CLOUD, v).apply()
 

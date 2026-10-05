@@ -6,6 +6,7 @@ import android.content.ComponentName
 import android.content.Intent
 import android.media.session.MediaController
 import android.os.Bundle
+import android.os.SystemClock
 import android.service.notification.NotificationListenerService
 import android.service.notification.StatusBarNotification
 import org.json.JSONObject
@@ -38,6 +39,7 @@ class MirrorListenerService : NotificationListenerService() {
     override fun onDestroy() {
         if (instance === this) instance = null
         players.keys.toList().forEach(::unfollowPlayer)
+        handler.removeCallbacksAndMessages(null)
         worker.shutdown()
         super.onDestroy()
     }
@@ -55,7 +57,31 @@ class MirrorListenerService : NotificationListenerService() {
         forward(sbn)
     }
 
+    /** When each persistent notification was last forwarded, and which have a catch-up send queued. */
+    private val lastForward = ConcurrentHashMap<String, Long>()
+    private val catchUp = ConcurrentHashMap.newKeySet<String>()
+    private val handler by lazy { android.os.Handler(mainLooper) }
+
+    /**
+     * Downloads, players and navigation can update several times a second. Forward those at most
+     * once per [ONGOING_INTERVAL_MS]: the first change goes at once, the rest collapse into one
+     * catch-up send of the latest state, which saves encoding, radio wake-ups and relay quota.
+     */
+    private fun throttled(sbn: StatusBarNotification): Boolean {
+        if (!sbn.isOngoing) return false
+        val key = sbn.key
+        val now = SystemClock.elapsedRealtime()
+        val wait = (lastForward[key] ?: 0L) + ONGOING_INTERVAL_MS - now
+        if (wait <= 0) {
+            lastForward[key] = now
+            return false
+        }
+        if (catchUp.add(key)) handler.postDelayed({ catchUp.remove(key); refresh(key) }, wait)
+        return true
+    }
+
     private fun forward(sbn: StatusBarNotification) {
+        if (throttled(sbn)) return
         worker.execute {
             val msg = Mirror.encode(this, sbn, smartReplies(sbn.key)) ?: return@execute
             val hash = msg.toString().hashCode()
@@ -130,6 +156,7 @@ class MirrorListenerService : NotificationListenerService() {
             return
         }
         unfollowPlayer(sbn.key)
+        lastForward.remove(sbn.key)
         val wasSent = synchronized(sent) { sent.remove(sbn.key) != null }
         if (!wasSent) return
         // Swiped away / cleared by the user here, and this app keeps mirrors: the peer holds on to its copy.
@@ -214,6 +241,8 @@ class MirrorListenerService : NotificationListenerService() {
     companion object {
         @Volatile var instance: MirrorListenerService? = null
             private set
+
+        private const val ONGOING_INTERVAL_MS = 1000L
 
         // Swiping a whole group away reaches each child as GROUP_SUMMARY_CANCELED.
         private val USER_DISMISS_REASONS = setOf(REASON_CANCEL, REASON_CLICK, REASON_CANCEL_ALL, REASON_GROUP_SUMMARY_CANCELED)

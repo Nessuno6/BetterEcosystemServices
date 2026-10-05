@@ -66,6 +66,9 @@ object CloudSync {
     /** Rough per-message protocol overhead on top of the payload, for the usage estimate. */
     private const val OVERHEAD_BYTES = 300
 
+    /** How long the connection lingers after nothing needs it, so pending writes are sent. */
+    private const val OFFLINE_DELAY_MS = 10_000L
+
     /**
      * Firebase bills far more than the raw payload we send: TLS framing, the JSON node's own keys,
      * base64 inflation, presence/keepalive traffic, and listeners re-reading. Only relay traffic is
@@ -87,10 +90,14 @@ object CloudSync {
         val unlimited: Boolean = false,
         /** Devices in our room (signed in with this account and paired with our code): id -> name. */
         val members: Map<String, String> = emptyMap(),
-        /** Internet sync is driven automatically by whether we're on Wi-Fi. */
+        /** Internet sync is driven automatically by whether we're on a trusted Wi-Fi. */
         val auto: Boolean = true,
-        /** The device is currently on Wi-Fi (so, in auto mode, internet sync is off). */
+        /** The device is currently on Wi-Fi. */
         val onWifi: Boolean = true,
+        /** Name of the current Wi-Fi, or null when not on Wi-Fi or it can't be read (no location access). */
+        val network: String? = null,
+        /** On one of the trusted Wi-Fi networks (so, in auto mode, internet sync is off). */
+        val trusted: Boolean = true,
     ) {
         val limitReached: Boolean get() = monthBytes >= LIMIT_BYTES
         /** Over the limit and not unlocked: internet sync stays off until next month. */
@@ -104,7 +111,16 @@ object CloudSync {
     private var crypto: Crypto? = null
     private var deliver: ((ByteArray) -> Unit)? = null
     private var onConnected: (() -> Unit)? = null
+    /** Relay listeners: only while internet sync is on. */
     private val listeners = mutableListOf<Pair<Query, Any>>()
+    /** Usage and unlock counters, for the limit: while the relay is on or a screen shows them. */
+    private val limitListeners = mutableListOf<Pair<Query, Any>>()
+    /** "uid/yyyy-MM" the [limitListeners] are attached for, so they move on with a new month or account. */
+    private var limitKey: String? = null
+    /** The project-wide online counter: only while a screen shows it (it changes whenever anyone connects). */
+    private val presenceListeners = mutableListOf<Pair<Query, Any>>()
+    /** Screens currently showing the quota (see [watchQuota]). */
+    private var quotaWatchers = 0
     private var room: DatabaseReference? = null
     private var member: DatabaseReference? = null
     private var presence: DatabaseReference? = null
@@ -112,8 +128,9 @@ object CloudSync {
     private val main = Handler(Looper.getMainLooper())
     private val unreported = AtomicLong(0)
 
-    /** Current connectivity, kept up to date by [SyncEngine]'s network callback. Assume Wi-Fi until told. */
+    /** Current connectivity, kept up to date by [SyncEngine]'s network callback. Assume a trusted Wi-Fi until told. */
     @Volatile private var onWifi = true
+    @Volatile private var trusted = true
 
     private val auth get() = Firebase.auth
     private val db get() = Firebase.database
@@ -136,24 +153,28 @@ object CloudSync {
     }
 
     /**
-     * Internet sync is on when: in automatic mode, we're signed in and off Wi-Fi; otherwise the
-     * manual switch. Either way it's off once the monthly limit blocks it.
+     * Internet sync is on when: in automatic mode, we're signed in and not on a trusted Wi-Fi;
+     * otherwise the manual switch. Either way it's off once the monthly limit blocks it.
      */
     private fun effectiveEnabled(signedIn: Boolean): Boolean {
         if (_state.value.blocked) return false
-        return if (SyncPrefs.autoCloud(app)) signedIn && !onWifi else SyncPrefs.cloudSync(app)
+        return if (SyncPrefs.autoCloud(app)) signedIn && !trusted else SyncPrefs.cloudSync(app)
     }
 
-    /** Connectivity changed: in automatic mode, flip internet sync to match (off on Wi-Fi, on off Wi-Fi). */
-    fun setOnWifi(wifi: Boolean) {
-        if (!::app.isInitialized) { onWifi = wifi; return }
-        if (onWifi == wifi) return
+    /**
+     * Connectivity changed. [ssid] is the Wi-Fi's name (null off Wi-Fi or when it can't be read);
+     * [trusted] means it's one of the trusted networks. In automatic mode internet sync follows:
+     * off on a trusted Wi-Fi, on anywhere else (public Wi-Fi usually keeps devices from seeing each other).
+     */
+    fun setNetwork(wifi: Boolean, ssid: String?, trusted: Boolean) {
+        val changed = this.trusted != trusted
         onWifi = wifi
-        _state.update { it.copy(onWifi = wifi) }
-        if (SyncPrefs.autoCloud(app)) main.post { restart() }
+        this.trusted = trusted
+        _state.update { it.copy(onWifi = wifi, network = ssid, trusted = trusted) }
+        if (changed && ::app.isInitialized && SyncPrefs.autoCloud(app)) main.post { restart() }
     }
 
-    /** Turn automatic (Wi-Fi-driven) internet sync on or off. */
+    /** Turn automatic (trusted-Wi-Fi-driven) internet sync on or off. */
     fun setAuto(ctx: Context, on: Boolean) {
         SyncPrefs.setAutoCloud(ctx, on)
         restart()
@@ -163,35 +184,18 @@ object CloudSync {
     @Synchronized
     fun restart() {
         if (!::app.isInitialized) return
-        stop()
+        stopRelay()
         val user = auth.currentUser
         val enabled = effectiveEnabled(user != null)
-        _state.update { it.copy(signedIn = user != null, email = user?.email, enabled = enabled, auto = SyncPrefs.autoCloud(app), onWifi = onWifi) }
+        _state.update {
+            it.copy(signedIn = user != null, email = user?.email, enabled = enabled, auto = SyncPrefs.autoCloud(app), onWifi = onWifi, trusted = trusted)
+        }
+        // With the relay off and no screen showing the quota nothing stays attached, so Firebase
+        // closes its connection when idle instead of keeping the radio awake all day.
+        updateStats()
         if (user == null) return
-
-        // Quota and the developer unlock are watched whenever signed in, so the limit applies
-        // (and the Settings bars stay current) even while internet sync is off.
-        listen(db.getReference("usage").child(month()), object : ValueEventListener {
-            override fun onDataChange(s: DataSnapshot) {
-                val total = s.children.sumOf { it.getValue(Long::class.java) ?: 0L }
-                _state.update { it.copy(monthBytes = total) }
-                enforceLimit()
-            }
-            override fun onCancelled(e: DatabaseError) {}
-        })
-        listen(db.getReference("presence"), object : ValueEventListener {
-            override fun onDataChange(s: DataSnapshot) {
-                _state.update { it.copy(devicesOnline = s.children.sumOf { u -> u.childrenCount.toInt() }) }
-            }
-            override fun onCancelled(e: DatabaseError) {}
-        })
-        listen(db.getReference("users").child(user.uid).child("unlimited"), object : ValueEventListener {
-            override fun onDataChange(s: DataSnapshot) {
-                _state.update { it.copy(unlimited = s.getValue(Boolean::class.java) == true) }
-                enforceLimit()
-            }
-            override fun onCancelled(e: DatabaseError) {}
-        })
+        // Turned off by the limit at some point (maybe last month): look once more in case it no longer applies.
+        if (!enabled && _state.value.blocked && limitKey == null) recheckLimit(user.uid)
 
         val c = crypto ?: return
         if (!enabled) return
@@ -246,14 +250,97 @@ object CloudSync {
 
     }
 
-    /** Over the monthly limit and not unlocked: switch internet sync off. */
+    /**
+     * The limit counters changed. Over the monthly limit and not unlocked: switch internet sync off.
+     * No longer over it (a new month, or unlocked) while automatic sync wants it: switch it back on.
+     */
     private fun enforceLimit() {
-        if (_state.value.blocked && _state.value.enabled) {
+        if (!::app.isInitialized) return
+        val s = _state.value
+        if (s.blocked && s.enabled) {
             Log.i(TAG, "estimated traffic reached ${LIMIT_BYTES / (1024 * 1024)} MB: turning internet sync off")
             if (!SyncPrefs.autoCloud(app)) SyncPrefs.setCloudSync(app, false)
             main.post { restart() } // not from inside a listener callback
+        } else if (!s.blocked && !s.enabled && effectiveEnabled(s.signedIn)) {
+            main.post { restart() }
         }
     }
+
+    /**
+     * Settings screens call this with true while they show the quota and false when they leave, so
+     * the counters are live on screen without keeping a connection open in the background.
+     */
+    @Synchronized
+    fun watchQuota(on: Boolean) {
+        quotaWatchers = (quotaWatchers + if (on) 1 else -1).coerceAtLeast(0)
+        updateStats()
+    }
+
+    /** Attaches or removes the usage/unlock and online-counter listeners to match what's needed now. */
+    @Synchronized
+    private fun updateStats() {
+        val uid = auth.currentUser?.uid
+        val key = uid?.let { "$it/${month()}" }
+        val wantLimit = uid != null && (_state.value.enabled || quotaWatchers > 0)
+        if (!wantLimit || key != limitKey) {
+            remove(limitListeners)
+            limitKey = null
+        }
+        if (wantLimit && limitKey == null) {
+            limitKey = key
+            listen(limitListeners, db.getReference("usage").child(month()), object : ValueEventListener {
+                override fun onDataChange(s: DataSnapshot) {
+                    _state.update { it.copy(monthBytes = total(s)) }
+                    enforceLimit()
+                }
+                override fun onCancelled(e: DatabaseError) {}
+            })
+            listen(limitListeners, db.getReference("users").child(uid!!).child("unlimited"), object : ValueEventListener {
+                override fun onDataChange(s: DataSnapshot) {
+                    _state.update { it.copy(unlimited = s.getValue(Boolean::class.java) == true) }
+                    enforceLimit()
+                }
+                override fun onCancelled(e: DatabaseError) {}
+            })
+        }
+        if (uid == null || quotaWatchers == 0) remove(presenceListeners)
+        else if (presenceListeners.isEmpty()) {
+            listen(presenceListeners, db.getReference("presence"), object : ValueEventListener {
+                override fun onDataChange(s: DataSnapshot) {
+                    _state.update { it.copy(devicesOnline = s.children.sumOf { u -> u.childrenCount.toInt() }) }
+                }
+                override fun onCancelled(e: DatabaseError) {}
+            })
+        }
+        main.removeCallbacks(goOffline)
+        if (connectionNeeded()) db.goOnline() else main.postDelayed(goOffline, OFFLINE_DELAY_MS)
+    }
+
+    private fun connectionNeeded() = _state.value.enabled || quotaWatchers > 0
+
+    /**
+     * Once the relay was on, Firebase never closes its connection by itself (the presence
+     * onDisconnect keeps it "busy"), so it would hold the radio awake all day. Go offline instead,
+     * a little later so the last writes (presence, usage counter) get out first.
+     */
+    private val goOffline = Runnable { if (!connectionNeeded()) db.goOffline() }
+
+    /** One-off read of the counters, for when the relay is off and nothing is watching them. */
+    private fun recheckLimit(uid: String) {
+        db.goOnline()
+        main.removeCallbacks(goOffline)
+        main.postDelayed(goOffline, OFFLINE_DELAY_MS)
+        db.getReference("usage").child(month()).get().addOnSuccessListener { s ->
+            _state.update { it.copy(monthBytes = total(s)) }
+            enforceLimit()
+        }
+        db.getReference("users").child(uid).child("unlimited").get().addOnSuccessListener { s ->
+            _state.update { it.copy(unlimited = s.getValue(Boolean::class.java) == true) }
+            enforceLimit()
+        }
+    }
+
+    private fun total(usage: DataSnapshot): Long = usage.children.sumOf { it.getValue(Long::class.java) ?: 0L }
 
     /** The Settings switch. Returns false (and stays off) while the monthly limit blocks it. */
     fun setEnabled(ctx: Context, on: Boolean): Boolean {
@@ -278,15 +365,19 @@ object CloudSync {
         db.getReference("users").child(uid).child("unlimited").removeValue()
     }
 
+    /** Stops the relay (pairing removed or changed). Quota screens can still watch the counters. */
     @Synchronized
     fun stop() {
-        listeners.forEach { (q, l) ->
-            when (l) {
-                is ValueEventListener -> q.removeEventListener(l)
-                is ChildEventListener -> q.removeEventListener(l)
-            }
-        }
-        listeners.clear()
+        stopRelay()
+        _state.update { it.copy(enabled = false) }
+        updateStats()
+    }
+
+    @Synchronized
+    private fun stopRelay() {
+        remove(listeners)
+        // A pending onDisconnect keeps Firebase from ever closing an idle connection: cancel it.
+        presence?.onDisconnect()?.cancel()
         presence?.removeValue()
         presence = null
         member = null
@@ -295,14 +386,26 @@ object CloudSync {
         _state.update { it.copy(connected = false, members = emptyMap()) }
     }
 
-    private fun listen(q: Query, l: ValueEventListener) {
-        q.addValueEventListener(l)
-        listeners += q to l
-    }
+    private fun listen(q: Query, l: ValueEventListener) = listen(listeners, q, l)
 
     private fun listen(q: Query, l: ChildEventListener) {
         q.addChildEventListener(l)
         listeners += q to l
+    }
+
+    private fun listen(into: MutableList<Pair<Query, Any>>, q: Query, l: ValueEventListener) {
+        q.addValueEventListener(l)
+        into += q to l
+    }
+
+    private fun remove(from: MutableList<Pair<Query, Any>>) {
+        from.forEach { (q, l) ->
+            when (l) {
+                is ValueEventListener -> q.removeEventListener(l)
+                is ChildEventListener -> q.removeEventListener(l)
+            }
+        }
+        from.clear()
     }
 
     // --------------------------------------------------------------- sending
@@ -376,6 +479,7 @@ object CloudSync {
     suspend fun signOut(ctx: Context) {
         stop()
         auth.signOut()
+        updateStats() // signed out: drop the counters too
         runCatching { CredentialManager.create(ctx).clearCredentialState(ClearCredentialStateRequest()) }
         _state.update { State() }
     }

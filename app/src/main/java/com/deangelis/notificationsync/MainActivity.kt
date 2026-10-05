@@ -10,6 +10,7 @@ import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
+import android.location.LocationManager
 import android.os.Build
 import android.os.Bundle
 import android.os.PersistableBundle
@@ -59,6 +60,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
@@ -89,6 +91,8 @@ import androidx.compose.ui.unit.sp
 import androidx.core.content.ContextCompat
 import androidx.core.graphics.drawable.toBitmap
 import androidx.core.net.toUri
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
 import com.deangelis.notificationsync.ui.BottomBarSpace
 import com.deangelis.notificationsync.ui.GroupDivider
 import com.deangelis.notificationsync.ui.LocalBottomBarInset
@@ -234,7 +238,7 @@ private fun App(tick: Int) {
     val topLevel = tabs.any { it.key == screen }
     // Detail screens return to the tab (or screen) they were opened from.
     fun parentOf(s: String) = when (s) {
-        "changelog" -> "settings"
+        "changelog", "networks" -> "settings"
         "notifaccess" -> "developer"
         "sharedfolder" -> "notifaccess"
         else -> "main"
@@ -288,9 +292,11 @@ private fun App(tick: Int) {
                     tick,
                     devOptions = devOptions,
                     onOpenChangelog = { screen = "changelog" },
+                    onOpenNetworks = { screen = "networks" },
                     onDevOptionsEnabled = { devOptions = true },
                 )
                 "changelog" -> ChangelogScreen(onBack = { screen = "settings" })
+                "networks" -> TrustedNetworksScreen(tick, onBack = { screen = "settings" })
                 "developer" -> DeveloperScreen(
                     onOpenNotifAccess = { screen = "notifaccess" },
                     onDisable = { devOptions = false; screen = "settings" },
@@ -383,7 +389,13 @@ private fun ShareRequestPrompt() {
 // ------------------------------------------------------------------ settings
 
 @Composable
-private fun SettingsScreen(tick: Int, devOptions: Boolean, onOpenChangelog: () -> Unit, onDevOptionsEnabled: () -> Unit) {
+private fun SettingsScreen(
+    tick: Int,
+    devOptions: Boolean,
+    onOpenChangelog: () -> Unit,
+    onOpenNetworks: () -> Unit,
+    onDevOptionsEnabled: () -> Unit,
+) {
     val ctx = LocalContext.current
     val c = OneUi.colors
     var versionTaps by remember { mutableIntStateOf(0) }
@@ -400,6 +412,7 @@ private fun SettingsScreen(tick: Int, devOptions: Boolean, onOpenChangelog: () -
     var aiReplies by remember { mutableStateOf(SyncPrefs.aiReplies(ctx)) }
     var remoteVolume by remember { mutableStateOf(SyncPrefs.remoteVolume(ctx)) }
     val cloud by CloudSync.state.collectAsState()
+    WatchQuota()
     var signingIn by remember { mutableStateOf(false) }
     var cloudError by remember { mutableStateOf<String?>(null) }
     val aiStatus by SmartReplies.status.collectAsState()
@@ -574,28 +587,55 @@ private fun SettingsScreen(tick: Int, devOptions: Boolean, onOpenChangelog: () -
                 } else {
                     OneUiSwitchRow(
                         title = "Automatic",
-                        summary = "Off while you're on Wi-Fi (synced locally), on when you leave it",
+                        summary = "Off on your trusted Wi-Fi networks (synced locally), on everywhere else",
                         checked = cloud.auto,
                         onCheckedChange = { CloudSync.setAuto(ctx, it) },
                     )
                     GroupDivider()
                     if (cloud.auto) {
+                        val untrusted = cloud.network?.takeIf { cloud.onWifi && !cloud.trusted }
                         OneUiRow(
                             title = "Internet sync",
                             summary = when {
                                 cloud.blocked -> "Paused: estimated traffic reached 7.5 GB this month"
-                                cloud.onWifi -> "Off · you're on Wi-Fi"
+                                cloud.trusted -> "Off · you're on ${cloud.network ?: "a trusted Wi-Fi"}"
+                                untrusted != null -> "On · $untrusted isn't a trusted network"
+                                cloud.onWifi -> "On · can't read this Wi-Fi's name"
                                 cloud.connected -> "On · you're off Wi-Fi"
                                 else -> "On · connecting…"
                             },
                             leading = {
                                 StatusDot(
                                     when {
-                                        cloud.onWifi || cloud.blocked -> c.textSecondary
+                                        cloud.trusted || cloud.blocked -> c.textSecondary
                                         cloud.connected -> c.success
                                         else -> c.warning
                                     }
                                 )
+                            },
+                            // One tap to trust the network you're on (e.g. home, right after updating).
+                            trailing = untrusted?.let { n ->
+                                {
+                                    OneUiTextAction("Trust") {
+                                        SyncPrefs.setTrustedNetwork(ctx, n, true)
+                                        SyncEngine.trustedNetworksChanged()
+                                    }
+                                }
+                            },
+                        )
+                        GroupDivider()
+                        val trustedCount = remember(tick, cloud.trusted, cloud.network) { SyncPrefs.trustedNetworks(ctx).size }
+                        OneUiRow(
+                            title = "Trusted Wi-Fi networks",
+                            summary = when (trustedCount) {
+                                0 -> "None yet · internet sync is used on every Wi-Fi"
+                                1 -> "1 network"
+                                else -> "$trustedCount networks"
+                            },
+                            leading = { Icon(painterResource(R.drawable.ic_wifi), null, tint = c.primary, modifier = Modifier.size(24.dp)) },
+                            onClick = onOpenNetworks,
+                            trailing = {
+                                Icon(painterResource(R.drawable.ic_chevron), null, tint = c.textSecondary, modifier = Modifier.size(20.dp))
                             },
                         )
                     } else {
@@ -626,7 +666,8 @@ private fun SettingsScreen(tick: Int, devOptions: Boolean, onOpenChangelog: () -
         }
         footnote(
             "Sign in with the same Google account on both devices. With Automatic on, internet sync stays off " +
-                "while you're on Wi-Fi (where devices sync locally) and switches on when you're away from it. " +
+                "on your trusted Wi-Fi networks (where devices sync locally) and switches on anywhere else, " +
+                "including public Wi-Fi, which usually keeps devices from seeing each other. " +
                 "Notifications stay encrypted with your pairing code: Firebase only passes along data it can't read.",
             key = "cloud-footer",
         )
@@ -718,6 +759,170 @@ private fun SettingsScreen(tick: Int, devOptions: Boolean, onOpenChangelog: () -
     }
 }
 
+/** Keeps the Firebase quota counters live while the calling screen is showing and the app is in front. */
+@Composable
+private fun WatchQuota() {
+    val lifecycle = (LocalContext.current as ComponentActivity).lifecycle
+    DisposableEffect(lifecycle) {
+        var watching = false
+        fun watch(on: Boolean) {
+            if (on == watching) return
+            watching = on
+            CloudSync.watchQuota(on)
+        }
+        val observer = LifecycleEventObserver { _, _ -> watch(lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED)) }
+        lifecycle.addObserver(observer)
+        onDispose {
+            lifecycle.removeObserver(observer)
+            watch(false)
+        }
+    }
+}
+
+// ------------------------------------------------------------------ trusted networks
+
+@Composable
+private fun TrustedNetworksScreen(tick: Int, onBack: () -> Unit) {
+    val ctx = LocalContext.current
+    val c = OneUi.colors
+    val cloud by CloudSync.state.collectAsState()
+    var networks by remember { mutableStateOf(SyncPrefs.trustedNetworks(ctx)) }
+    var newName by rememberSaveable { mutableStateOf("") }
+    var permTick by remember { mutableIntStateOf(0) }
+    val access = remember(tick, permTick) { LocationAccess.read(ctx) }
+    val permLauncher = rememberLauncherForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) { result ->
+        permTick++
+        // Denied for good (no dialog any more): the only way left is the app's settings page.
+        val refused = result.any { (p, ok) -> !ok && !(ctx as Activity).shouldShowRequestPermissionRationale(p) }
+        if (refused) {
+            ctx.startActivity(Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, "package:${ctx.packageName}".toUri()))
+        }
+        SyncEngine.refreshNetwork()
+    }
+    fun setTrusted(name: String, on: Boolean) {
+        SyncPrefs.setTrustedNetwork(ctx, name, on)
+        networks = SyncPrefs.trustedNetworks(ctx)
+        SyncEngine.trustedNetworksChanged()
+    }
+
+    OneUiScreen(
+        title = "Trusted networks",
+        navigationIcon = R.drawable.ic_back,
+        onNavigate = onBack,
+        subtitle = {
+            Text("Wi-Fi where your devices sync directly", style = MaterialTheme.typography.bodyMedium, color = c.textSecondary)
+        },
+    ) {
+        // Android hides the Wi-Fi's name without location access; ask for whatever is still missing.
+        access.missing()?.let { step ->
+            sectionHeader("Wi-Fi name")
+            item(key = "access") {
+                OneUiGroup {
+                    OneUiRow(
+                        title = step.title,
+                        summary = step.summary,
+                        summaryColor = c.primary,
+                        leading = { StatusDot(c.warning) },
+                        onClick = { step.fix(ctx, permLauncher::launch) },
+                    )
+                }
+            }
+            footnote(
+                "Android only tells apps the name of the Wi-Fi you're on if they have location access. " +
+                    "Notification Sync only reads the network's name: it never uses GPS or your location. " +
+                    "Without it, every Wi-Fi counts as untrusted and internet sync stays on.",
+                key = "access-footer",
+            )
+        }
+
+        sectionHeader("Current network")
+        item(key = "current") {
+            OneUiGroup {
+                val current = cloud.network
+                OneUiRow(
+                    title = current ?: if (cloud.onWifi) "Wi-Fi name hidden" else "Not on Wi-Fi",
+                    summary = when {
+                        current == null && cloud.onWifi -> "Allow location access to see it"
+                        current == null -> "Connect to a Wi-Fi to add it"
+                        current in networks -> "Trusted · your devices sync directly here"
+                        else -> "Not trusted · notifications go through internet sync"
+                    },
+                    leading = { Icon(painterResource(R.drawable.ic_wifi), null, tint = c.primary, modifier = Modifier.size(24.dp)) },
+                    trailing = current?.let { n ->
+                        { OneUiTextAction(if (n in networks) "Remove" else "Trust") { setTrusted(n, n !in networks) } }
+                    },
+                )
+            }
+        }
+
+        sectionHeader("Trusted")
+        item(key = "trusted") {
+            OneUiGroup {
+                if (networks.isEmpty()) {
+                    OneUiRow(title = "No trusted networks", summary = "Internet sync is used on every Wi-Fi")
+                }
+                networks.sortedBy { it.lowercase() }.forEachIndexed { i, n ->
+                    if (i > 0) GroupDivider()
+                    OneUiRow(title = n, trailing = { OneUiTextAction("Remove") { setTrusted(n, false) } })
+                }
+                GroupDivider()
+                Column(Modifier.padding(horizontal = 24.dp, vertical = 16.dp)) {
+                    OneUiTextField(
+                        value = newName,
+                        onValueChange = { newName = it },
+                        placeholder = "Add a network by name",
+                        keyboardOptions = KeyboardOptions(autoCorrectEnabled = false, capitalization = KeyboardCapitalization.None),
+                        trailing = {
+                            if (newName.isNotBlank()) OneUiTextAction("Add") {
+                                setTrusted(newName.trim(), true)
+                                newName = ""
+                            }
+                        },
+                    )
+                }
+            }
+        }
+        footnote(
+            "Trust the networks where your devices can reach each other, like your home Wi-Fi. On any other " +
+                "Wi-Fi (cafés, hotels and airports usually keep devices apart), automatic internet sync switches " +
+                "on. Devices that do see each other on the same network keep syncing directly either way. " +
+                "Names must match exactly, including capitals.",
+            key = "trusted-footer",
+        )
+    }
+}
+
+/** What's still needed for Android to tell us the Wi-Fi's name, in the order it has to be granted. */
+private data class LocationAccess(val fine: Boolean, val background: Boolean, val locationOn: Boolean) {
+    enum class Step(val title: String, val summary: String) {
+        Location("Allow location access", "Needed to read the name of your Wi-Fi"),
+        Background("Allow location all the time", "So the Wi-Fi is recognised while the app is closed"),
+        TurnOn("Turn on location", "Android hides the Wi-Fi's name while location is off");
+
+        fun fix(ctx: Context, request: (Array<String>) -> Unit) = when (this) {
+            Location -> request(arrayOf(Manifest.permission.ACCESS_FINE_LOCATION, Manifest.permission.ACCESS_COARSE_LOCATION))
+            // Android opens the app's location page for this one, where "Allow all the time" is.
+            Background -> request(arrayOf(Manifest.permission.ACCESS_BACKGROUND_LOCATION))
+            TurnOn -> ctx.startActivity(Intent(Settings.ACTION_LOCATION_SOURCE_SETTINGS))
+        }
+    }
+
+    fun missing(): Step? = when {
+        !fine -> Step.Location
+        !background -> Step.Background
+        !locationOn -> Step.TurnOn
+        else -> null
+    }
+
+    companion object {
+        fun read(ctx: Context) = LocationAccess(
+            fine = ContextCompat.checkSelfPermission(ctx, Manifest.permission.ACCESS_FINE_LOCATION) == PackageManager.PERMISSION_GRANTED,
+            background = ContextCompat.checkSelfPermission(ctx, Manifest.permission.ACCESS_BACKGROUND_LOCATION) == PackageManager.PERMISSION_GRANTED,
+            locationOn = ctx.getSystemService(LocationManager::class.java).isLocationEnabled,
+        )
+    }
+}
+
 // ------------------------------------------------------------------ changelog
 
 @Composable
@@ -765,6 +970,7 @@ private fun DeveloperScreen(onOpenNotifAccess: () -> Unit, onDisable: () -> Unit
     val ctx = LocalContext.current
     val c = OneUi.colors
     val cloud by CloudSync.state.collectAsState()
+    WatchQuota()
     val activeShares by Sharing.active.collectAsState()
     var password by remember { mutableStateOf("") }
     var wrong by remember { mutableStateOf(false) }

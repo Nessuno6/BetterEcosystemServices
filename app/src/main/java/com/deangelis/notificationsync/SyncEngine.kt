@@ -4,6 +4,8 @@ import android.content.Context
 import android.net.ConnectivityManager
 import android.net.Network
 import android.net.NetworkCapabilities
+import android.net.wifi.WifiInfo
+import android.net.wifi.WifiManager
 import android.net.nsd.NsdManager
 import android.net.nsd.NsdServiceInfo
 import android.util.Log
@@ -142,7 +144,7 @@ object SyncEngine {
             nsd = app.getSystemService(NsdManager::class.java)
             register(ss.localPort)
             ensureDiscovery()
-            reportWifi()
+            // Reports the network (and whether it's trusted) right away, then on every change.
             watchNetwork()
             // If we were sharing when the process stopped, show the ongoing notice again.
             refreshSharingNotice()
@@ -768,7 +770,10 @@ object SyncEngine {
     }
 
     /** The app is on screen: make sure we're looking for devices again (cheap if already scanning). */
-    fun wake() = io.execute { synchronized(this@SyncEngine) { if (_status.value.running && discovery == null) ensureDiscovery() } }
+    fun wake() = io.execute {
+        synchronized(this@SyncEngine) { if (_status.value.running && discovery == null) ensureDiscovery() }
+        refreshNetwork() // location access may have been granted in system settings meanwhile
+    }
 
     @Synchronized
     private fun resolve(info: NsdServiceInfo) {
@@ -799,27 +804,55 @@ object SyncEngine {
         helloAt(host, port)
     }
 
-    /** Tells [CloudSync] whether the current default network is Wi-Fi, for automatic internet sync. */
-    private fun reportWifi() {
-        val cm = app.getSystemService(ConnectivityManager::class.java)
-        val caps = cm.getNetworkCapabilities(cm.activeNetwork)
-        CloudSync.setOnWifi(caps?.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) == true)
+    /** Capabilities of the current default network, as last reported by [watchNetwork]'s callback. */
+    @Volatile private var networkCaps: NetworkCapabilities? = null
+
+    /** Tells [CloudSync] whether we're on Wi-Fi, which one, and whether it's trusted, for automatic internet sync. */
+    private fun reportNetwork(caps: NetworkCapabilities?) {
+        val wifi = caps?.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) == true
+        val ssid = if (wifi) ssidOf(caps) else null
+        CloudSync.setNetwork(wifi, ssid, trusted = ssid != null && ssid in SyncPrefs.trustedNetworks(app))
+    }
+
+    /** The Wi-Fi's name; null when Android hides it (no location access, or location turned off). */
+    private fun ssidOf(caps: NetworkCapabilities): String? {
+        val raw = (caps.transportInfo as? WifiInfo)?.ssid ?: return null
+        if (raw == WifiManager.UNKNOWN_SSID) return null
+        return raw.removeSurrounding("\"").takeIf { it.isNotBlank() }
+    }
+
+    /** The trusted networks list changed: re-check the current one. */
+    fun trustedNetworksChanged() = reportNetwork(networkCaps)
+
+    /**
+     * Location access was just granted (or might have been, in system settings): Android only adds
+     * the Wi-Fi's name to callbacks registered after that, so register again if it's still hidden.
+     */
+    @Synchronized
+    fun refreshNetwork() {
+        val s = CloudSync.state.value
+        if (!_status.value.running || networkCallback == null || !s.onWifi || s.network != null) return
+        runCatching { app.getSystemService(ConnectivityManager::class.java).unregisterNetworkCallback(networkCallback!!) }
+        watchNetwork()
     }
 
     /** Re-run discovery whenever the device joins a (new) network, and track Wi-Fi for auto internet sync. */
     private fun watchNetwork() {
         val cm = app.getSystemService(ConnectivityManager::class.java)
-        val cb = object : ConnectivityManager.NetworkCallback() {
+        // With location access, this flag makes Android include the Wi-Fi's name (for trusted networks).
+        val cb = object : ConnectivityManager.NetworkCallback(FLAG_INCLUDE_LOCATION_INFO) {
             private var first = true
             override fun onAvailable(network: Network) {
                 if (first) { first = false; return }
                 io.execute { rediscover() }
             }
             override fun onCapabilitiesChanged(network: Network, caps: NetworkCapabilities) {
-                CloudSync.setOnWifi(caps.hasTransport(NetworkCapabilities.TRANSPORT_WIFI))
+                networkCaps = caps
+                reportNetwork(caps)
             }
             override fun onLost(network: Network) {
-                CloudSync.setOnWifi(false)
+                networkCaps = null
+                reportNetwork(null)
                 _status.update { s ->
                     s.copy(links = s.links.mapValues { it.value.copy(host = null) }, lastEvent = "Network lost")
                 }

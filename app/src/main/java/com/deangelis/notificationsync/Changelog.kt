@@ -6,6 +6,16 @@ object Changelog {
 
     val releases = listOf(
         Release(
+            "1.9",
+            listOf(
+                "Fixed: notifications now sync on public Wi-Fi (cafés, hotels, airports), which keeps devices from seeing each other",
+                "Trusted Wi-Fi networks: automatic internet sync stays off only on the networks you trust, like your home, and switches on everywhere else",
+                "Trust the Wi-Fi you're on with one tap, or add networks by name, in Settings → Internet sync",
+                "Lower battery use: the app no longer holds a Firebase connection open while internet sync is off",
+                "Lower battery use: fast-updating persistent notifications (downloads, players, navigation) are sent at most once a second",
+            ),
+        ),
+        Release(
             "1.8",
             listOf(
                 "Fixed: playing music or a video on one device no longer pulls your Galaxy Buds over to the device showing its synced player",
