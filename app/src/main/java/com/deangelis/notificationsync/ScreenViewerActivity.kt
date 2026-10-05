@@ -178,9 +178,14 @@ class ScreenViewerActivity : ComponentActivity() {
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 if (c?.control == true) {
-                    ControlButton(R.drawable.ic_back, "Back") { sendKey(ScreenStream.KEY_BACK) }
-                    ControlButton(R.drawable.ic_home, "Home") { sendKey(ScreenStream.KEY_HOME) }
+                    // The navigation buttons in One UI's order, then the notification panel and quick settings.
                     ControlButton(R.drawable.ic_recents, "Recent apps") { sendKey(ScreenStream.KEY_RECENTS) }
+                    ControlButton(R.drawable.ic_home, "Home") { sendKey(ScreenStream.KEY_HOME) }
+                    ControlButton(R.drawable.ic_back, "Back") { sendKey(ScreenStream.KEY_BACK) }
+                    Box(Modifier.size(width = 1.dp, height = 24.dp).background(Color(0x55FFFFFF)))
+                    ControlButton(R.drawable.ic_bell, "Notifications") { sendKey(ScreenStream.KEY_NOTIFICATIONS) }
+                    ControlButton(R.drawable.ic_quick_settings, "Quick settings") { sendKey(ScreenStream.KEY_QUICK_SETTINGS) }
+                    Box(Modifier.size(width = 1.dp, height = 24.dp).background(Color(0x55FFFFFF)))
                 }
                 ControlButton(R.drawable.ic_close, "Stop mirroring") { finish() }
             }

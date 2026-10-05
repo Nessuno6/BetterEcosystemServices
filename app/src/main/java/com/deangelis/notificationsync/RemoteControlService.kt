@@ -84,6 +84,8 @@ class RemoteControlService : AccessibilityService() {
             when (key) {
                 ScreenStream.KEY_HOME -> GLOBAL_ACTION_HOME
                 ScreenStream.KEY_RECENTS -> GLOBAL_ACTION_RECENTS
+                ScreenStream.KEY_NOTIFICATIONS -> GLOBAL_ACTION_NOTIFICATIONS
+                ScreenStream.KEY_QUICK_SETTINGS -> GLOBAL_ACTION_QUICK_SETTINGS
                 else -> GLOBAL_ACTION_BACK
             }
         )

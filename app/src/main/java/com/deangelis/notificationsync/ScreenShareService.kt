@@ -407,10 +407,12 @@ class ScreenShareService : Service() {
 
     private fun key(k: Byte) {
         RemoteControlService.instance?.let { return it.key(k) }
-        root()?.exec("input keyevent " + when (k) {
-            ScreenStream.KEY_HOME -> "KEYCODE_HOME"
-            ScreenStream.KEY_RECENTS -> "KEYCODE_APP_SWITCH"
-            else -> "KEYCODE_BACK"
+        root()?.exec(when (k) {
+            ScreenStream.KEY_HOME -> "input keyevent KEYCODE_HOME"
+            ScreenStream.KEY_RECENTS -> "input keyevent KEYCODE_APP_SWITCH"
+            ScreenStream.KEY_NOTIFICATIONS -> "cmd statusbar expand-notifications"
+            ScreenStream.KEY_QUICK_SETTINGS -> "cmd statusbar expand-settings"
+            else -> "input keyevent KEYCODE_BACK"
         })
     }
 

@@ -36,6 +36,8 @@ class ScreenStream(private val socket: Socket, private val crypto: Crypto) {
         const val KEY_BACK: Byte = 0
         const val KEY_HOME: Byte = 1
         const val KEY_RECENTS: Byte = 2
+        const val KEY_NOTIFICATIONS: Byte = 3
+        const val KEY_QUICK_SETTINGS: Byte = 4
 
         private const val MAX_FRAME = 8 * 1024 * 1024
     }

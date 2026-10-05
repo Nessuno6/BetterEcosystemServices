@@ -1,0 +1,22 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Quick settings: two toggles (screen mirroring controls). -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="24dp"
+    android:height="24dp"
+    android:viewportWidth="24"
+    android:viewportHeight="24">
+    <path
+        android:pathData="M7.75,4.75h8.5a3.25,3.25 0 0,1 0,6.5h-8.5a3.25,3.25 0 0,1 0,-6.5Z"
+        android:strokeColor="#FF000000"
+        android:strokeWidth="1.5" />
+    <path
+        android:pathData="M16.25,6.5a1.5,1.5 0 1,0 0,3a1.5,1.5 0 1,0 0,-3Z"
+        android:fillColor="#FF000000" />
+    <path
+        android:pathData="M7.75,12.75h8.5a3.25,3.25 0 0,1 0,6.5h-8.5a3.25,3.25 0 0,1 0,-6.5Z"
+        android:strokeColor="#FF000000"
+        android:strokeWidth="1.5" />
+    <path
+        android:pathData="M7.75,14.5a1.5,1.5 0 1,0 0,3a1.5,1.5 0 1,0 0,-3Z"
+        android:fillColor="#FF000000" />
+</vector>

@@ -11,6 +11,7 @@ object Changelog {
                 "New name and icon: Notification Sync is now Better Ecosystem Services",
                 "Screen mirroring: show a device's whole screen on another one, live, in either direction",
                 "Control the mirrored device by touch, with Back, Home and Recent apps buttons (turn on Remote control in Accessibility settings on the device being shown)",
+                "Mirroring controls: Recent apps, Home and Back like One UI's navigation bar, plus buttons to open the other device's notifications and quick settings",
                 "Its sound plays on the device you're watching from",
                 "Ask for another device's screen from here: it gets a notification to allow it",
                 "Picture quality in Settings → Screen mirroring: 720p, 1080p or the screen's full resolution",
