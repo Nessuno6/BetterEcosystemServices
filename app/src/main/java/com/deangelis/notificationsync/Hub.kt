@@ -69,9 +69,9 @@ enum class Service(
     ),
     Casting(
         "casting", "App casting", R.drawable.ic_app_casting,
-        "Send a single app to another device and use it there, with its sound, while the rest of " +
-            "this device stays yours. Works in both directions between your paired devices.",
-        available = false,
+        "Send one of this device's apps to another device and use it there, on its own screen, " +
+            "while the rest of this device stays free. Needs root. Works in both directions.",
+        available = true,
     ),
 }
 
@@ -148,6 +148,9 @@ internal fun HomeScreen(tick: Int, onOpen: (Service) -> Unit, onOpenGeneral: () 
     val sending = remember(tick) { SyncPrefs.syncEnabled(ctx) }
     val mirrorSharing by ScreenMirror.sharing.collectAsState()
     val mirrorViewing by ScreenMirror.viewing.collectAsState()
+    val castCasting by AppCast.casting.collectAsState()
+    val castViewing by AppCast.viewing.collectAsState()
+    val rooted = remember(tick) { SyncPrefs.useRoot(ctx) }
 
     OneUiScreen(
         title = "Better Ecosystem Services",
@@ -187,7 +190,13 @@ internal fun HomeScreen(tick: Int, onOpen: (Service) -> Unit, onOpenGeneral: () 
                             !paired -> "Not paired" to c.textSecondary
                             else -> "Ready" to c.primary
                         }
-                        else -> "Coming soon" to c.textSecondary
+                        Service.Casting -> when {
+                            castCasting != null -> "Casting ${castCasting!!.appLabel} to ${castCasting!!.peerName}" to c.success
+                            castViewing != null -> "Using ${castViewing!!.appLabel} from ${castViewing!!.peerName}" to c.success
+                            !paired -> "Not paired" to c.textSecondary
+                            !rooted -> "Needs root (Developer options)" to c.textSecondary
+                            else -> "Ready" to c.primary
+                        }
                     }
                     OneUiRow(
                         title = s.title,
@@ -264,7 +273,7 @@ internal fun SettingsHomeScreen(onOpenGeneral: () -> Unit, onOpen: (Service) -> 
                         summary = when (s) {
                             Service.Notifications -> "Replies, media controls, sharing"
                             Service.Mirroring -> "Picture quality, sound, remote control"
-                            else -> "Coming soon"
+                            Service.Casting -> "Picture quality"
                         },
                         enabled = s.available,
                         leading = { ServiceIcon(s.icon, enabled = s.available) },

@@ -64,21 +64,31 @@ class ScreenViewerActivity : ComponentActivity() {
         private const val TAG = "ScreenViewer"
         @Volatile private var current: ScreenViewerActivity? = null
 
+        /** Viewer for a screen-mirroring session. */
         fun intent(ctx: Context, s: ScreenMirror.Session, port: Int): Intent =
+            intent(ctx, s.id, s.peer, s.peerName, port, cast = false, title = null)
+
+        /** Viewer for either a mirroring session or a cast app ([cast] = true, [title] = the app's name). */
+        fun intent(ctx: Context, id: String, peer: String, peerName: String, port: Int, cast: Boolean, title: String?): Intent =
             Intent(ctx, ScreenViewerActivity::class.java)
                 .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-                .putExtra("peer", s.peer).putExtra("name", s.peerName).putExtra("session", s.id).putExtra("port", port)
+                .putExtra("peer", peer).putExtra("name", peerName).putExtra("session", id)
+                .putExtra("port", port).putExtra("cast", cast).putExtra("title", title)
 
-        /** The sharer ended [session]: close the viewer if it's showing it. */
+        /** The source ended [session]: close the viewer if it's showing it. */
         fun finishSession(session: String) {
             val a = current ?: return
-            if (a.session.id == session) a.runOnUiThread { a.ended("${a.session.peerName} stopped sharing") }
+            if (a.sessionId == session) a.runOnUiThread { a.ended("${a.peerName} stopped") }
         }
     }
 
     private class Config(val w: Int, val h: Int, val control: Boolean)
 
-    private lateinit var session: ScreenMirror.Session
+    private lateinit var sessionId: String
+    private lateinit var peer: String
+    private lateinit var peerName: String
+    private var cast = false
+    private var title: String? = null
     private var port = 0
     private val config = mutableStateOf<Config?>(null)
     private val status = mutableStateOf("Connecting…")
@@ -96,14 +106,15 @@ class ScreenViewerActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         ScreenMirror.cancelNotices(this)
-        session = ScreenMirror.Session(
-            intent.getStringExtra("session") ?: return finish(),
-            intent.getStringExtra("peer") ?: return finish(),
-            intent.getStringExtra("name") ?: "your device",
-        )
+        sessionId = intent.getStringExtra("session") ?: return finish()
+        peer = intent.getStringExtra("peer") ?: return finish()
+        peerName = intent.getStringExtra("name") ?: "your device"
+        cast = intent.getBooleanExtra("cast", false)
+        title = intent.getStringExtra("title")
         port = intent.getIntExtra("port", 0)
         current = this
-        ScreenMirror.viewerOpened(session)
+        if (cast) AppCast.viewerOpened(AppCast.Session(sessionId, peer, peerName, "", title ?: ""))
+        else ScreenMirror.viewerOpened(ScreenMirror.Session(sessionId, peer, peerName))
         window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
         WindowCompat.setDecorFitsSystemWindows(window, false)
         WindowInsetsControllerCompat(window, window.decorView).apply {
@@ -244,7 +255,7 @@ class ScreenViewerActivity : ComponentActivity() {
             }.onFailure { Log.e(TAG, "decoder", it) }.getOrNull()
         }
         val s = stream ?: return
-        out.execute { runCatching { s.write(ScreenStream.HELLO, JSONObject().put("session", session.id).toString().toByteArray()) } }
+        out.execute { runCatching { s.write(ScreenStream.HELLO, JSONObject().put("session", sessionId).toString().toByteArray()) } }
     }
 
     private fun stopDecoder() = synchronized(decoderLock) { stopDecoderLocked() }
@@ -303,9 +314,9 @@ class ScreenViewerActivity : ComponentActivity() {
 
     private fun connect() {
         val crypto = SyncEngine.cryptoOrNull() ?: return runOnUiThread { ended("Not paired") }
-        val addresses = SyncEngine.localAddresses(session.peer)
+        val addresses = SyncEngine.localAddresses(peer)
         if (addresses.isEmpty()) {
-            return runOnUiThread { ended("${session.peerName} isn't on the same Wi-Fi or connected over Wi-Fi Direct") }
+            return runOnUiThread { ended("$peerName isn't on the same Wi-Fi or connected over Wi-Fi Direct") }
         }
         var socket: Socket? = null
         for (a in addresses) {
@@ -314,13 +325,13 @@ class ScreenViewerActivity : ComponentActivity() {
                 .onFailure { Log.w(TAG, "connect to $a failed", it) }.getOrNull()
             if (socket != null) break
         }
-        if (socket == null) return runOnUiThread { ended("Couldn't connect to ${session.peerName}") }
+        if (socket == null) return runOnUiThread { ended("Couldn't connect to $peerName") }
         socket.tcpNoDelay = true
         val s = ScreenStream(socket, crypto)
         stream = s
         try {
-            s.write(ScreenStream.HELLO, JSONObject().put("session", session.id).toString().toByteArray())
-            runOnUiThread { status.value = "Waiting for ${session.peerName}…" }
+            s.write(ScreenStream.HELLO, JSONObject().put("session", sessionId).toString().toByteArray())
+            runOnUiThread { status.value = "Waiting for $peerName…" }
             while (!closing) {
                 val f = s.read()
                 when (f.type) {
@@ -338,13 +349,13 @@ class ScreenViewerActivity : ComponentActivity() {
         } catch (e: Exception) {
             if (!closing) Log.w(TAG, "connection lost", e)
         }
-        if (!closing) runOnUiThread { ended("${session.peerName} stopped sharing") }
+        if (!closing) runOnUiThread { ended("$peerName stopped") }
     }
 
     private fun ended(message: String) {
         if (closing) return
         Toast.makeText(this, message, Toast.LENGTH_SHORT).show()
-        if (config.value == null) ScreenMirror.viewerFailed(message)
+        if (config.value == null) { if (cast) AppCast.viewerFailed(message) else ScreenMirror.viewerFailed(message) }
         finish()
     }
 
@@ -358,6 +369,7 @@ class ScreenViewerActivity : ComponentActivity() {
         }
         out.shutdown()
         stopDecoder()
-        ScreenMirror.stopViewing(session)
+        if (cast) AppCast.stopViewing(AppCast.Session(sessionId, peer, peerName, "", title ?: ""))
+        else ScreenMirror.stopViewing(ScreenMirror.Session(sessionId, peer, peerName))
     }
 }

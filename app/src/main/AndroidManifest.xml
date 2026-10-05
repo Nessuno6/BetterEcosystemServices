@@ -25,6 +25,8 @@
          recorded from what apps play (never the microphone itself), which Android files under RECORD_AUDIO. -->
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MEDIA_PROJECTION" />
+    <!-- App casting runs a chosen app on its own virtual display (root); its service is special-use. -->
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_SPECIAL_USE" />
     <uses-permission android:name="android.permission.RECORD_AUDIO" />
     <uses-permission android:name="android.permission.CHANGE_WIFI_STATE" />
     <!-- Optional app lock (Settings → Security): fingerprint, face or the screen lock. -->
@@ -110,6 +112,19 @@
 
         <receiver
             android:name=".StopScreenShareReceiver"
+            android:exported="false" />
+
+        <service
+            android:name=".AppCastService"
+            android:exported="false"
+            android:foregroundServiceType="specialUse">
+            <property
+                android:name="android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE"
+                android:value="Runs one of your apps on another of your devices (app casting)" />
+        </service>
+
+        <receiver
+            android:name=".StopAppCastReceiver"
             android:exported="false" />
 
         <service

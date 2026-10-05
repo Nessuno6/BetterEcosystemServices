@@ -712,6 +712,7 @@ object SyncEngine {
             "apps" -> onPeerApps(senderId, msg)
             "allow" -> onRemoteAllow(msg)
             "screenReq", "screenOffer", "screenDeny", "screenEnd" -> ScreenMirror.onMessage(app, senderId, name, msg)
+            "castReq", "castOffer", "castDeny", "castEnd" -> AppCast.onMessage(app, senderId, name, msg)
             // Another device couldn't reach us otherwise and is trying Wi-Fi Direct: try too.
             "direct" -> checkDirect(askedBy = senderId)
             "post" -> {

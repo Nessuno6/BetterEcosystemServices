@@ -265,7 +265,7 @@ private fun App(tick: Int) {
     fun parentOf(s: String) = when (s) {
         "notifications", "mirroring", "casting" -> "home"
         "apps", "persistent", "history" -> "notifications"
-        "set_general", "set_notifications", "set_mirroring" -> "settings"
+        "set_general", "set_notifications", "set_mirroring", "set_casting" -> "settings"
         "devices", "networks" -> "set_general"
         "intro", "changelog" -> "about"
         "dev_general", "dev_notifications", "dev_mirroring", "dev_casting" -> "developer"
@@ -372,7 +372,7 @@ private fun App(tick: Int) {
             "persistent" -> PersistentScreen(tick, onBack = ::back)
             "history" -> HistoryScreen(onBack = ::back)
             "mirroring" -> MirroringScreen(tick, onBack = ::back, onOpenSettings = { navigate("set_mirroring") })
-            "casting" -> UpcomingServiceScreen(Service.Casting, onBack = ::back)
+            "casting" -> CastingScreen(tick, onBack = ::back, onOpenSettings = { navigate("set_casting") })
 
             // Settings
             "settings" -> SettingsHomeScreen(
@@ -381,7 +381,7 @@ private fun App(tick: Int) {
                     when (it) {
                         Service.Notifications -> navigate("set_notifications")
                         Service.Mirroring -> navigate("set_mirroring")
-                        else -> {}
+                        Service.Casting -> navigate("set_casting")
                     }
                 },
             )
@@ -393,6 +393,7 @@ private fun App(tick: Int) {
             )
             "set_notifications" -> NotificationSettingsScreen(tick, onBack = ::back)
             "set_mirroring" -> MirroringSettingsScreen(tick, onBack = ::back)
+                "set_casting" -> CastingSettingsScreen(onBack = ::back)
             "devices" -> DevicesScreen(onBack = ::back, onOpenPairing = { navigate("set_general") })
             "networks" -> TrustedNetworksScreen(tick, onBack = ::back)
 
