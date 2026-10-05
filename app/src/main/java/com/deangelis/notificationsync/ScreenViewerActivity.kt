@@ -75,6 +75,20 @@ class ScreenViewerActivity : ComponentActivity() {
                 .putExtra("peer", peer).putExtra("name", peerName).putExtra("session", id)
                 .putExtra("port", port).putExtra("cast", cast).putExtra("title", title)
 
+        /** How long a cast viewer waits for the next app after its stream ends (switching apps). */
+        private const val SWITCH_GRACE_MS = 4_000L
+
+        /**
+         * [peer] switched its cast to another app: if a cast viewer for it is open, it reconnects to
+         * the new session in place. Returns false when there's no such viewer.
+         */
+        fun switchSession(peer: String, session: String, port: Int, title: String?): Boolean {
+            val a = current ?: return false
+            if (!a.cast || a.peer != peer || a.closing) return false
+            a.switchTo(session, port, title)
+            return true
+        }
+
         /** The source ended [session]: close the viewer if it's showing it. */
         fun finishSession(session: String) {
             val a = current ?: return
@@ -113,6 +127,7 @@ class ScreenViewerActivity : ComponentActivity() {
         title = intent.getStringExtra("title")
         port = intent.getIntExtra("port", 0)
         current = this
+        if (cast) AppCast.cancelOffer(this)
         if (cast) AppCast.viewerOpened(AppCast.Session(sessionId, peer, peerName, "", title ?: ""))
         else ScreenMirror.viewerOpened(ScreenMirror.Session(sessionId, peer, peerName))
         window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
@@ -253,7 +268,11 @@ class ScreenViewerActivity : ComponentActivity() {
                     start()
                 }
             }.onFailure { Log.e(TAG, "decoder", it) }.getOrNull()
+            // Nothing decodes until a key frame: skip the in-between frames until one arrives.
+            needKeyFrame = true
         }
+        // The stream headers may have arrived before this decoder existed: give them to it first.
+        lastHeaders?.let { feed(it) }
         val s = stream ?: return
         out.execute { runCatching { s.write(ScreenStream.HELLO, JSONObject().put("session", sessionId).toString().toByteArray()) } }
     }
@@ -265,12 +284,25 @@ class ScreenViewerActivity : ComponentActivity() {
         decoder = null
     }
 
+    /** The latest stream headers (SPS/PPS), kept for a decoder that starts after they were sent. */
+    @Volatile private var lastHeaders: ByteArray? = null
+
+    /** A (re)started decoder can only begin at a key frame. */
+    @Volatile private var needKeyFrame = true
+
     private fun feed(body: ByteArray) {
         val b = ByteBuffer.wrap(body)
         val flags = b.get().toInt()
         val pts = b.getLong()
+        val headers = flags and 1 != 0
+        val key = flags and 2 != 0
+        if (headers) lastHeaders = body
         synchronized(decoderLock) {
             val d = decoder ?: return
+            if (!headers) {
+                if (needKeyFrame && !key) return
+                if (key) needKeyFrame = false
+            }
             val index = runCatching { d.dequeueInputBuffer(if (flags != 0) 100_000 else 20_000) }.getOrDefault(-1)
             if (index < 0) return // behind: skip this frame
             val buf = d.getInputBuffer(index) ?: return
@@ -312,12 +344,34 @@ class ScreenViewerActivity : ComponentActivity() {
 
     // ------------------------------------------------------------------ network
 
-    private fun connect() {
-        val crypto = SyncEngine.cryptoOrNull() ?: return runOnUiThread { ended("Not paired") }
+    /** Bumped when a cast switches to another app, so the old connection's ending doesn't close the viewer. */
+    @Volatile private var generation = 0
+
+    /** The other device switched apps: drop the old connection and connect to the new cast, staying open. */
+    private fun switchTo(newSession: String, newPort: Int, newTitle: String?) = runOnUiThread {
+        if (closing) return@runOnUiThread
+        val gen = ++generation
+        stream?.close()
+        stream = null
+        stopDecoder()
+        lastHeaders = null
+        sessionId = newSession
+        port = newPort
+        title = newTitle
+        config.value = null
+        status.value = "Opening ${newTitle ?: "the app"}…"
+        AppCast.viewerOpened(AppCast.Session(sessionId, peer, peerName, "", title ?: ""))
+        Thread({ connect(gen) }, "viewer-net").start()
+    }
+
+    private fun connect() = connect(generation)
+
+    private fun connect(gen: Int) {
+        // Ends the viewer only if this is still the current connection (not one replaced by a switch).
+        fun end(message: String) = runOnUiThread { if (gen == generation) ended(message) }
+        val crypto = SyncEngine.cryptoOrNull() ?: return end("Not paired")
         val addresses = SyncEngine.localAddresses(peer)
-        if (addresses.isEmpty()) {
-            return runOnUiThread { ended("$peerName isn't on the same Wi-Fi or connected over Wi-Fi Direct") }
-        }
+        if (addresses.isEmpty()) return end("$peerName isn't on the same Wi-Fi or connected over Wi-Fi Direct")
         var socket: Socket? = null
         for (a in addresses) {
             val target = InetSocketAddress(a, port) // outside apply: inside it, "port" is the socket's own
@@ -325,14 +379,15 @@ class ScreenViewerActivity : ComponentActivity() {
                 .onFailure { Log.w(TAG, "connect to $a failed", it) }.getOrNull()
             if (socket != null) break
         }
-        if (socket == null) return runOnUiThread { ended("Couldn't connect to $peerName") }
+        if (socket == null) return end("Couldn't connect to $peerName")
+        if (gen != generation) { socket.close(); return }
         socket.tcpNoDelay = true
         val s = ScreenStream(socket, crypto)
         stream = s
         try {
             s.write(ScreenStream.HELLO, JSONObject().put("session", sessionId).toString().toByteArray())
             runOnUiThread { status.value = "Waiting for $peerName…" }
-            while (!closing) {
+            while (!closing && gen == generation) {
                 val f = s.read()
                 when (f.type) {
                     ScreenStream.CONFIG -> {
@@ -347,13 +402,21 @@ class ScreenViewerActivity : ComponentActivity() {
                 }
             }
         } catch (e: Exception) {
-            if (!closing) Log.w(TAG, "connection lost", e)
+            if (!closing && gen == generation) Log.w(TAG, "connection lost", e)
         }
-        if (!closing) runOnUiThread { ended("$peerName stopped") }
+        if (closing || gen != generation) return
+        if (cast) {
+            // A cast stream also ends when the other device switches apps; the new cast arrives
+            // within moments, so give it a chance before closing.
+            window.decorView.postDelayed({ if (gen == generation) ended("$peerName stopped") }, SWITCH_GRACE_MS)
+        } else {
+            end("$peerName stopped")
+        }
     }
 
     private fun ended(message: String) {
         if (closing) return
+        Log.w(TAG, "closing: $message")
         Toast.makeText(this, message, Toast.LENGTH_SHORT).show()
         if (config.value == null) { if (cast) AppCast.viewerFailed(message) else ScreenMirror.viewerFailed(message) }
         finish()

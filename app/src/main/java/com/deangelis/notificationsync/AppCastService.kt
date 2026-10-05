@@ -50,7 +50,24 @@ class AppCastService : Service() {
 
         @Volatile private var running: AppCastService? = null
 
+        /** The next app to cast once the current cast has finished cleaning up (switching apps). */
+        @Volatile private var pending: AppCast.Session? = null
+
+        /** Gives the old helper time to close its display and app before the next one starts. */
+        private const val SWITCH_DELAY_MS = 1200L
+
+        /** Casts [s]; if another app is already being cast, that one ends first and [s] follows. */
         fun start(ctx: Context, s: AppCast.Session) {
+            val r = running
+            if (r != null) {
+                pending = s
+                r.finish(tellPeer = true)
+                return
+            }
+            startService(ctx, s)
+        }
+
+        private fun startService(ctx: Context, s: AppCast.Session) {
             ContextCompat.startForegroundService(ctx, Intent(ctx, AppCastService::class.java)
                 .putExtra("peer", s.peer).putExtra("name", s.peerName).putExtra("session", s.id)
                 .putExtra("pkg", s.pkg).putExtra("label", s.appLabel))
@@ -76,15 +93,37 @@ class AppCastService : Service() {
 
     override fun onBind(intent: Intent?): IBinder? = null
 
+    /** The start this cast belongs to, so finishing it can't stop a newer cast. */
+    private var myStartId = 0
+
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
-        if (intent == null || running != null) { stopSelf(startId); return START_NOT_STICKY }
-        session = AppCast.Session(
+        if (intent == null) { stopSelf(startId); return START_NOT_STICKY }
+        val next = AppCast.Session(
             intent.getStringExtra("session") ?: return stopNow(startId),
             intent.getStringExtra("peer") ?: return stopNow(startId),
             intent.getStringExtra("name") ?: "your device",
             intent.getStringExtra("pkg") ?: return stopNow(startId),
             intent.getStringExtra("label") ?: "App",
         )
+        val current = running
+        if (current != null) {
+            // Another app is being cast: keep the foreground promise Android requires, then switch.
+            startForeground(NOTIFICATION_ID, notification(), ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE)
+            pending = next
+            current.finish(tellPeer = true)
+            return START_NOT_STICKY
+        }
+        session = next
+        myStartId = startId
+        // The same service object can be reused for the next cast: start from a clean slate.
+        finished = false
+        stream = null
+        codecConfig = null
+        helper = null
+        helperSocket = null
+        helperOut = null
+        server = null
+        localServer = null
         startForeground(NOTIFICATION_ID, notification(), ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE)
         running = this
         if (!SyncPrefs.useRoot(this)) {
@@ -129,12 +168,18 @@ class AppCastService : Service() {
             val p = ProcessBuilder("su", "-c", cmd).redirectErrorStream(false).start()
             helper = p
             // Helper's stderr carries its log; drain it so it never blocks and surface failures.
+            // Reading stops with an exception when the helper is shut down; that's expected, not a crash.
             Thread {
-                p.errorStream.bufferedReader().forEachLine { Log.i(TAG, "helper| $it") }
+                runCatching { p.errorStream.bufferedReader().forEachLine { Log.i(TAG, "helper| $it") } }
             }.apply { isDaemon = true }.start()
             Thread {
                 val code = runCatching { p.waitFor() }.getOrDefault(-1)
-                if (!finished) { Log.w(TAG, "helper exited ($code)"); AppCast.failed(session, "couldn't start the app", tellPeer = true); finish(tellPeer = false) }
+                // Only this cast's own helper dying unexpectedly ends it, never an old one being cleaned up.
+                if (!finished && helper === p) {
+                    Log.w(TAG, "helper exited ($code)")
+                    AppCast.failed(session, "couldn't start the app", tellPeer = true)
+                    finish(tellPeer = false)
+                }
             }.apply { isDaemon = true }.start()
 
             // The helper connects back; wait briefly.
@@ -263,10 +308,18 @@ class AppCastService : Service() {
         runCatching { localServer?.close() }
         // Give the helper a moment to clean up its display/app, then make sure it's gone.
         helper?.let { p -> Thread { Thread.sleep(800); p.destroy() }.apply { isDaemon = true }.start() }
-        AppCast.castingEnded(session, tellPeer)
+        val next = pending
+        pending = null
+        AppCast.castingEnded(session, tellPeer, switching = next != null && next.peer == session.peer)
         running = null
-        stopForeground(STOP_FOREGROUND_REMOVE)
-        stopSelf()
+        if (next == null) stopForeground(STOP_FOREGROUND_REMOVE)
+        // By start id, so a cast that's already been started next isn't stopped with this one.
+        stopSelf(myStartId)
+        // Switching apps: start the next cast once the old helper has closed its display and app.
+        if (next != null) {
+            val ctx = applicationContext
+            android.os.Handler(android.os.Looper.getMainLooper()).postDelayed({ startService(ctx, next) }, SWITCH_DELAY_MS)
+        }
     }
 
     override fun onDestroy() {

@@ -6,6 +6,14 @@ object Changelog {
 
     val releases = listOf(
         Release(
+            "3.3.1",
+            listOf(
+                "Fixed: the app no longer crashes when you cast another app while one is already being cast",
+                "Casting another app now switches over smoothly: the screen on your other device stays open and shows the new app",
+                "Fixed: a cast or mirrored screen opened a few seconds late no longer stays black",
+            ),
+        ),
+        Release(
             "3.3",
             listOf(
                 "App casting: send one of this device's apps to another device and use it there, on its own screen, while the rest of this device stays free",

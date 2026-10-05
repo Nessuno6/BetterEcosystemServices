@@ -66,9 +66,10 @@ object AppCast {
         if (tellPeer) SyncEngine.sendTo(s.peer, JSONObject().put("t", "castDeny").put("session", s.id).put("why", reason))
     }
 
-    fun castingEnded(s: Session, tellPeer: Boolean) {
+    /** [switching]: another app follows right away, so the viewer stays open for it. */
+    fun castingEnded(s: Session, tellPeer: Boolean, switching: Boolean = false) {
         if (_casting.value?.id == s.id) _casting.value = null
-        if (tellPeer) SyncEngine.sendTo(s.peer, JSONObject().put("t", "castEnd").put("session", s.id))
+        if (tellPeer) SyncEngine.sendTo(s.peer, JSONObject().put("t", "castEnd").put("session", s.id).put("switching", switching))
     }
 
     fun stopCasting(ctx: Context) = AppCastService.stop(ctx)
@@ -89,10 +90,22 @@ object AppCast {
         SyncEngine.sendTo(s.peer, JSONObject().put("t", "castEnd").put("session", s.id))
     }
 
-    fun viewerOpened(s: Session?) { _viewing.value = s }
+    /** The device whose cast was last open here, and when it closed: a quick follow-up cast reopens by itself. */
+    @Volatile private var lastViewedPeer: String? = null
+    @Volatile private var lastViewedAt = 0L
+
+    /** Within this long after a cast closes, a new cast from the same device opens without a tap (switching apps). */
+    private const val REOPEN_WINDOW_MS = 15_000L
+
+    fun viewerOpened(s: Session?) {
+        _viewing.value = s
+        if (s != null) { lastViewedPeer = s.peer; lastViewedAt = System.currentTimeMillis() }
+    }
 
     fun stopViewing(s: Session) {
         if (_viewing.value?.id == s.id) _viewing.value = null
+        lastViewedPeer = s.peer
+        lastViewedAt = System.currentTimeMillis()
         SyncEngine.sendTo(s.peer, JSONObject().put("t", "castEnd").put("session", s.id))
     }
 
@@ -115,8 +128,18 @@ object AppCast {
                 val s = Session(session, from, name, "", msg.optString("label"))
                 val asked = _waiting.value?.id == session
                 _waiting.value = null
-                val viewer = ScreenViewerActivity.intent(ctx, s.id, s.peer, s.peerName, msg.optInt("streamPort"), cast = true, title = s.appLabel)
-                if (asked) runCatching { ctx.startActivity(viewer) } else postOffer(ctx, s, viewer)
+                val port = msg.optInt("streamPort")
+                // Already watching this device's cast: the open viewer switches to the new app in place.
+                if (ScreenViewerActivity.switchSession(from, s.id, port, s.appLabel)) return
+                val viewer = ScreenViewerActivity.intent(ctx, s.id, s.peer, s.peerName, port, cast = true, title = s.appLabel)
+                // The device you were just watching switched apps: open the new one right away.
+                val switched = from == lastViewedPeer && System.currentTimeMillis() - lastViewedAt < REOPEN_WINDOW_MS
+                if (asked || switched) {
+                    val opened = runCatching { ctx.startActivity(viewer) }.isSuccess
+                    if (!opened) postOffer(ctx, s, viewer)
+                } else {
+                    postOffer(ctx, s, viewer)
+                }
             }
             "castDeny" -> if (_waiting.value?.id == session) {
                 _waiting.value = null
@@ -125,7 +148,8 @@ object AppCast {
             "castEnd" -> {
                 if (_waiting.value?.id == session) _waiting.value = null
                 if (_casting.value?.id == session) AppCastService.stop(ctx, tellPeer = false)
-                if (_viewing.value?.id == session) ScreenViewerActivity.finishSession(session)
+                // A switch keeps the viewer open for the next app; any other end closes it.
+                if (_viewing.value?.id == session && !msg.optBoolean("switching")) ScreenViewerActivity.finishSession(session)
             }
         }
     }
@@ -150,6 +174,9 @@ object AppCast {
             .setTimeoutAfter(60_000)
             .build())
     }
+
+    /** The viewer opened: the "tap to use it here" notice isn't needed any more. */
+    fun cancelOffer(ctx: Context) = ctx.getSystemService(NotificationManager::class.java).cancel(OFFER_ID)
 
     private fun deviceSelf(ctx: Context) = SyncPrefs.deviceName(ctx)
 }

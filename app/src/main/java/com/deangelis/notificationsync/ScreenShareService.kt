@@ -100,8 +100,13 @@ class ScreenShareService : Service() {
     override fun onBind(intent: Intent?): IBinder? = null
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
-        if (intent == null || running != null) {
+        if (intent == null) {
             stopSelf(startId)
+            return START_NOT_STICKY
+        }
+        if (running != null) {
+            // Already sharing: keep the foreground promise Android requires and keep the current share.
+            startForeground(NOTIFICATION_ID, notification(), ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PROJECTION)
             return START_NOT_STICKY
         }
         session = ScreenMirror.Session(
@@ -186,6 +191,8 @@ class ScreenShareService : Service() {
             setInteger(MediaFormat.KEY_PRIORITY, 0) // real time
             setInteger(MediaFormat.KEY_MAX_B_FRAMES, 0)
             setInteger(MediaFormat.KEY_LATENCY, 1)
+            // Stream headers on every key frame, so a viewer that joins late can always start.
+            setInteger(MediaFormat.KEY_PREPEND_HEADER_TO_SYNC_FRAMES, 1)
         }
         val codec = MediaCodec.createEncoderByType(MediaFormat.MIMETYPE_VIDEO_AVC)
         codec.setCallback(object : MediaCodec.Callback() {
