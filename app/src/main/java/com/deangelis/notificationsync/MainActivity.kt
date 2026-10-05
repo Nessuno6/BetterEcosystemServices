@@ -18,15 +18,23 @@ import android.os.PowerManager
 import android.widget.Toast
 import android.provider.Settings
 import androidx.activity.ComponentActivity
+import androidx.activity.BackEventCompat
+import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.core.tween
+import androidx.compose.runtime.key
+import androidx.compose.runtime.saveable.rememberSaveableStateHolder
+import androidx.compose.ui.draw.clipToBounds
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.GraphicsLayerScope
+import androidx.compose.ui.graphics.graphicsLayer
+import kotlinx.coroutines.CoroutineStart
 import androidx.activity.compose.PredictiveBackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
-import androidx.compose.animation.AnimatedContent
-import androidx.compose.animation.core.SeekableTransitionState
-import androidx.compose.animation.core.rememberTransition
-import androidx.compose.animation.scaleOut
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
@@ -34,7 +42,6 @@ import androidx.compose.animation.slideInHorizontally
 import androidx.compose.animation.slideOutHorizontally
 import androidx.compose.animation.slideInVertically
 import androidx.compose.animation.slideOutVertically
-import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -239,6 +246,12 @@ private val Tabs = listOf(
 /** Extra tab shown in the bottom bar once developer options are unlocked. */
 private val DeveloperTab = OneUiTab("developer", "Developer", R.drawable.ic_developer)
 
+/** How the screen stack is moving: deeper, back up, or sideways between tabs. */
+private enum class MoveKind { Forward, Back, Tab }
+
+/** A navigation being animated, [from] the screen being left [to] the one being shown. */
+private data class Move(val from: String, val to: String, val kind: MoveKind)
+
 @Composable
 private fun App(tick: Int) {
     val ctx = LocalContext.current
@@ -246,7 +259,8 @@ private fun App(tick: Int) {
     // Developer options add their own tab to the pill while enabled.
     var devOptions by remember { mutableStateOf(SyncPrefs.devOptions(ctx)) }
     val tabs = remember(devOptions) { if (devOptions) Tabs + DeveloperTab else Tabs }
-    val topLevel = tabs.any { it.key == screen }
+    fun isTab(s: String) = tabs.any { it.key == s }
+    val topLevel = isTab(screen)
     // Detail screens return to the tab (or screen) they were opened from.
     fun parentOf(s: String) = when (s) {
         "notifications", "mirroring", "casting" -> "home"
@@ -259,108 +273,185 @@ private fun App(tick: Int) {
         "sharedfolder" -> "notifaccess"
         else -> "home"
     }
-    fun back() { screen = parentOf(screen) }
+    fun isAncestor(a: String, of: String): Boolean {
+        var s = of
+        repeat(8) {
+            if (s == "home") return a == "home"
+            s = parentOf(s)
+            if (s == a) return true
+        }
+        return false
+    }
 
-    // Predictive back: the screen transition is driven by the back gesture's progress, so the
-    // current screen follows the finger and the previous one shows through; letting go commits it.
-    val seekable = remember { SeekableTransitionState(screen) }
-    val transition = rememberTransition(seekable, label = "screen")
+    // Each screen keeps its own state (scroll position, fields) while it's in the back stack, so
+    // going back lands exactly where you left it. Screens opened anew start fresh.
+    val holder = rememberSaveableStateHolder()
+    var move by remember { mutableStateOf<Move?>(null) }
+    // Progress of the running move (0→1), and of the back gesture while a finger is down.
+    val moveProgress = remember { Animatable(0f) }
+    val gesture = remember { Animatable(0f) }
+    var edge by remember { mutableIntStateOf(BackEventCompat.EDGE_LEFT) }
     val navScope = rememberCoroutineScope()
-    LaunchedEffect(screen) { seekable.animateTo(screen) }
+    var moveJob by remember { mutableStateOf<Job?>(null) }
+
+    fun finish(m: Move, durationMs: Int) {
+        moveJob = navScope.launch {
+            moveProgress.animateTo(1f, tween(durationMs, easing = FastOutSlowInEasing))
+            if (move == m) move = null
+            gesture.snapTo(0f)
+        }
+    }
+
+    fun navigate(to: String) {
+        val from = screen
+        if (to == from) return
+        val kind = when {
+            isTab(from) && isTab(to) -> MoveKind.Tab
+            isAncestor(to, from) -> MoveKind.Back
+            else -> MoveKind.Forward
+        }
+        if (kind == MoveKind.Forward) holder.removeState(to)
+        moveJob?.cancel()
+        val m = Move(from, to, kind)
+        edge = BackEventCompat.EDGE_LEFT
+        move = m
+        screen = to
+        // Undispatched, so the reset lands before the next frame draws the new move.
+        moveJob = navScope.launch(start = CoroutineStart.UNDISPATCHED) {
+            moveProgress.snapTo(0f)
+            gesture.snapTo(0f)
+            moveProgress.animateTo(1f, tween(if (kind == MoveKind.Tab) 220 else 350, easing = FastOutSlowInEasing))
+            if (move == m) move = null
+        }
+    }
+    fun back() = navigate(parentOf(screen))
+
     // The hidden folder re-locks the moment you leave it, however you leave (back, gesture, tab).
     LaunchedEffect(screen) { if (screen != "sharedfolder") Sharing.lockFolder() }
-    PredictiveBackHandler(enabled = screen != "home") { progress ->
-        val back = parentOf(screen)
+
+    // Predictive back, as on Android: while the finger is down the screen shrinks, rounds its
+    // corners and leans toward the swipe with the previous screen showing behind; letting go slides
+    // it away, cancelling settles it back.
+    PredictiveBackHandler(enabled = screen != "home") { events ->
+        val from = screen
+        val m = Move(from, parentOf(from), MoveKind.Back)
+        moveJob?.cancel()
+        moveProgress.snapTo(0f)
+        gesture.snapTo(0f)
+        move = m
         try {
-            progress.collect { event -> seekable.seekTo(event.progress, targetState = back) }
-            screen = back
+            events.collect { e ->
+                edge = e.swipeEdge
+                gesture.snapTo(e.progress)
+            }
+            screen = m.to
+            finish(m, 250)
         } catch (e: CancellationException) {
-            // Gesture cancelled. This coroutine is being cancelled too, so settle back from another
-            // scope: otherwise the transition stays half-way and the leftover screen eats touches.
-            navScope.launch { seekable.animateTo(screen) }
+            // This coroutine is cancelled too, so settle back from another scope.
+            moveJob = navScope.launch {
+                gesture.animateTo(0f, tween(200, easing = FastOutSlowInEasing))
+                if (move == m) move = null
+            }
             throw e
         }
     }
 
-    // The screen stack, shared by both layouts.
-    val screens: @Composable () -> Unit = {
-        transition.AnimatedContent(
-            transitionSpec = {
-                val tabSwitch = tabs.any { it.key == initialState } && tabs.any { it.key == targetState }
-                when {
-                    tabSwitch -> fadeIn() togetherWith fadeOut()
-                    // Going deeper: the new screen slides in from the right.
-                    parentOf(targetState) == initialState && targetState != initialState ->
-                        (slideInHorizontally { w -> w / 4 } + fadeIn()) togetherWith
-                            (slideOutHorizontally { w -> -w / 4 } + fadeOut())
-                    // Going back, like One UI: the current screen stays opaque and on top while it
-                    // shrinks and slides right; the previous one is revealed behind it.
-                    else ->
-                        ((slideInHorizontally { w -> -w / 8 } + fadeIn(initialAlpha = 0.6f)) togetherWith
-                            (slideOutHorizontally { w -> w / 3 } + scaleOut(targetScale = 0.9f)))
-                            .apply { targetContentZIndex = -1f }
+    @Composable
+    fun Screen(s: String) {
+        when (s) {
+            // Services
+            "notifications" -> NotificationSyncScreen(
+                tick,
+                onBack = ::back,
+                onOpenApps = { navigate("apps") },
+                onOpenPersistent = { navigate("persistent") },
+                onOpenHistory = { navigate("history") },
+                onOpenGeneral = { navigate("set_general") },
+            )
+            "apps" -> AppsScreen(onBack = ::back)
+            "persistent" -> PersistentScreen(tick, onBack = ::back)
+            "history" -> HistoryScreen(onBack = ::back)
+            "mirroring" -> UpcomingServiceScreen(Service.Mirroring, onBack = ::back)
+            "casting" -> UpcomingServiceScreen(Service.Casting, onBack = ::back)
+
+            // Settings
+            "settings" -> SettingsHomeScreen(
+                onOpenGeneral = { navigate("set_general") },
+                onOpen = { if (it == Service.Notifications) navigate("set_notifications") },
+            )
+            "set_general" -> GeneralSettingsScreen(
+                tick,
+                onBack = ::back,
+                onOpenDevices = { navigate("devices") },
+                onOpenNetworks = { navigate("networks") },
+            )
+            "set_notifications" -> NotificationSettingsScreen(tick, onBack = ::back)
+            "devices" -> DevicesScreen(onBack = ::back, onOpenPairing = { navigate("set_general") })
+            "networks" -> TrustedNetworksScreen(tick, onBack = ::back)
+
+            // About
+            "about" -> AboutScreen(
+                devOptions = devOptions,
+                onOpenIntro = { navigate("intro") },
+                onOpenChangelog = { navigate("changelog") },
+                onDevOptionsEnabled = { devOptions = true },
+            )
+            "intro" -> IntroScreen(onDone = ::back, onBack = ::back)
+            "changelog" -> ChangelogScreen(onBack = ::back)
+
+            // Developer options
+            "developer" -> DeveloperHomeScreen(
+                onOpenGeneral = { navigate("dev_general") },
+                onOpen = { navigate("dev_" + it.key) },
+                onDisable = { navigate("about"); devOptions = false },
+            )
+            "dev_general" -> DevGeneralScreen(onBack = ::back)
+            "dev_notifications" -> DevNotificationsScreen(onBack = ::back, onOpenNotifAccess = { navigate("notifaccess") })
+            "dev_mirroring" -> RootDevScreen(Service.Mirroring, onBack = ::back)
+            "dev_casting" -> RootDevScreen(Service.Casting, onBack = ::back)
+            "notifaccess" -> NotifAccessScreen(onBack = ::back, onOpenFolder = { navigate("sharedfolder") })
+            "sharedfolder" -> SharedFolderScreen(onBack = ::back)
+
+            else -> HomeScreen(
+                tick,
+                onOpen = { navigate(it.key) },
+                onOpenGeneral = { navigate("set_general") },
+            )
+        }
+    }
+
+    // The screen stack, shared by both layouts: the screen being left and the one being shown,
+    // lower one first. A screen stays composed while it moves between the two, so nothing reloads.
+    @Composable
+    fun Screens(wide: Boolean) {
+        val m = move
+        val layers = when {
+            m == null -> listOf(screen)
+            m.kind == MoveKind.Back -> listOf(m.to, m.from)
+            else -> listOf(m.from, m.to)
+        }
+        Box(Modifier.fillMaxSize().background(OneUi.colors.background)) {
+            layers.forEach { s ->
+                key(s) {
+                    Box(
+                        Modifier
+                            .fillMaxSize()
+                            .graphicsLayer { placeLayer(m, s, moveProgress.value, gesture.value, edge) }
+                    ) {
+                        CompositionLocalProvider(LocalBottomBarInset provides if (isTab(s) && !wide) BottomBarSpace else 0.dp) {
+                            holder.SaveableStateProvider(s) { Screen(s) }
+                        }
+                        // The screen being returned to starts dimmed and brightens as it's uncovered.
+                        if (m?.kind == MoveKind.Back && s == m.to) {
+                            Box(
+                                Modifier
+                                    .fillMaxSize()
+                                    .graphicsLayer { alpha = 0.35f * (1f - backReveal(moveProgress.value, gesture.value)) }
+                                    .background(Color.Black)
+                            )
+                        }
+                    }
                 }
-            },
-        ) { s ->
-            when (s) {
-                // Services
-                "notifications" -> NotificationSyncScreen(
-                    tick,
-                    onBack = ::back,
-                    onOpenApps = { screen = "apps" },
-                    onOpenPersistent = { screen = "persistent" },
-                    onOpenHistory = { screen = "history" },
-                    onOpenGeneral = { screen = "set_general" },
-                )
-                "apps" -> AppsScreen(onBack = ::back)
-                "persistent" -> PersistentScreen(tick, onBack = ::back)
-                "history" -> HistoryScreen(onBack = ::back)
-                "mirroring" -> UpcomingServiceScreen(Service.Mirroring, onBack = ::back)
-                "casting" -> UpcomingServiceScreen(Service.Casting, onBack = ::back)
-
-                // Settings
-                "settings" -> SettingsHomeScreen(
-                    onOpenGeneral = { screen = "set_general" },
-                    onOpen = { if (it == Service.Notifications) screen = "set_notifications" },
-                )
-                "set_general" -> GeneralSettingsScreen(
-                    tick,
-                    onBack = ::back,
-                    onOpenDevices = { screen = "devices" },
-                    onOpenNetworks = { screen = "networks" },
-                )
-                "set_notifications" -> NotificationSettingsScreen(tick, onBack = ::back)
-                "devices" -> DevicesScreen(onBack = ::back, onOpenPairing = { screen = "set_general" })
-                "networks" -> TrustedNetworksScreen(tick, onBack = ::back)
-
-                // About
-                "about" -> AboutScreen(
-                    devOptions = devOptions,
-                    onOpenIntro = { screen = "intro" },
-                    onOpenChangelog = { screen = "changelog" },
-                    onDevOptionsEnabled = { devOptions = true },
-                )
-                "intro" -> IntroScreen(onDone = ::back, onBack = ::back)
-                "changelog" -> ChangelogScreen(onBack = ::back)
-
-                // Developer options
-                "developer" -> DeveloperHomeScreen(
-                    onOpenGeneral = { screen = "dev_general" },
-                    onOpen = { screen = "dev_" + it.key },
-                    onDisable = { devOptions = false; screen = "about" },
-                )
-                "dev_general" -> DevGeneralScreen(onBack = ::back)
-                "dev_notifications" -> DevNotificationsScreen(onBack = ::back, onOpenNotifAccess = { screen = "notifaccess" })
-                "dev_mirroring" -> RootDevScreen(Service.Mirroring, onBack = ::back)
-                "dev_casting" -> RootDevScreen(Service.Casting, onBack = ::back)
-                "notifaccess" -> NotifAccessScreen(onBack = ::back, onOpenFolder = { screen = "sharedfolder" })
-                "sharedfolder" -> SharedFolderScreen(onBack = ::back)
-
-                else -> HomeScreen(
-                    tick,
-                    onOpen = { screen = it.key },
-                    onOpenGeneral = { screen = "set_general" },
-                )
             }
         }
     }
@@ -369,35 +460,73 @@ private fun App(tick: Int) {
     // rail on wide screens — tablets, unfolded foldables, desktop/DeX, landscape.
     BoxWithConstraints(Modifier.fillMaxSize()) {
         val wide = maxWidth >= 840.dp
-        CompositionLocalProvider(LocalBottomBarInset provides if (topLevel && !wide) BottomBarSpace else 0.dp) {
-            if (wide) {
-                Row(Modifier.fillMaxSize()) {
-                    AnimatedVisibility(
-                        visible = topLevel,
-                        enter = fadeIn() + slideInHorizontally { -it },
-                        exit = fadeOut() + slideOutHorizontally { -it },
-                    ) {
-                        OneUiNavRail(tabs, selected = screen, onSelect = { screen = it })
-                    }
-                    Box(Modifier.weight(1f).fillMaxHeight()) { screens() }
+        if (wide) {
+            // The rail keeps its space even while hidden, so screens don't jump sideways as it comes
+            // and goes. A back gesture toward a tab brings it in with the tab it's revealing.
+            val m = move
+            val railVisible = topLevel || (m?.kind == MoveKind.Back && isTab(m.to))
+            val rail by animateFloatAsState(if (railVisible) 1f else 0f, tween(220), label = "rail")
+            Row(Modifier.fillMaxSize()) {
+                Box(Modifier.graphicsLayer { alpha = rail; translationX = -size.width * 0.5f * (1f - rail) }) {
+                    OneUiNavRail(tabs, selected = m?.to ?: screen, onSelect = { if (topLevel) navigate(it) })
                 }
-            } else {
-                Box(Modifier.fillMaxSize()) {
-                    screens()
-                    AnimatedVisibility(
-                        visible = topLevel,
-                        modifier = Modifier.align(Alignment.BottomCenter),
-                        enter = fadeIn() + slideInVertically { it },
-                        exit = fadeOut() + slideOutVertically { it },
-                    ) {
-                        OneUiBottomBar(tabs, selected = screen, onSelect = { screen = it })
-                    }
+                Box(Modifier.weight(1f).fillMaxHeight().clipToBounds()) { Screens(wide = true) }
+            }
+        } else {
+            Box(Modifier.fillMaxSize()) {
+                Screens(wide = false)
+                AnimatedVisibility(
+                    visible = topLevel,
+                    modifier = Modifier.align(Alignment.BottomCenter),
+                    enter = fadeIn() + slideInVertically { it },
+                    exit = fadeOut() + slideOutVertically { it },
+                ) {
+                    OneUiBottomBar(tabs, selected = screen, onSelect = ::navigate)
                 }
             }
         }
     }
 
     ShareRequestPrompt()
+}
+
+/** How far a back move has uncovered the screen below: a little while dragging, all of it once let go. */
+private fun backReveal(moveProgress: Float, gesture: Float) = 0.25f * gesture + (1f - 0.25f * gesture) * moveProgress
+
+/**
+ * Places screen [s] for the running move [m]. Going deeper, the new screen slides in from the right
+ * over the old one; between tabs they cross-fade. Going back follows Android's predictive back:
+ * the screen scales to 90%, rounds its corners and shifts toward the swipe while the finger is
+ * down ([gesture]), then slides off that way once it's let go ([moveProgress]); the back button
+ * and back arrows play just the slide.
+ */
+private fun GraphicsLayerScope.placeLayer(m: Move?, s: String, moveProgress: Float, gesture: Float, edge: Int) {
+    if (m == null) return
+    val w = size.width
+    when (m.kind) {
+        MoveKind.Tab -> if (s == m.to) alpha = moveProgress
+        MoveKind.Forward -> if (s == m.to) {
+            translationX = w * 0.25f * (1f - moveProgress)
+            alpha = moveProgress
+        } else {
+            translationX = -w * 0.1f * moveProgress
+        }
+        MoveKind.Back -> {
+            val dir = if (edge == BackEventCompat.EDGE_RIGHT) -1f else 1f
+            if (s == m.from) {
+                val scale = 1f - 0.1f * gesture
+                scaleX = scale
+                scaleY = scale
+                translationX = dir * (gesture * (w / 20f - 8.dp.toPx()) + moveProgress * w)
+                if (gesture > 0f) {
+                    shape = RoundedCornerShape(32.dp * gesture)
+                    clip = true
+                }
+            } else {
+                translationX = -dir * w * 0.1f * (1f - backReveal(moveProgress, gesture))
+            }
+        }
+    }
 }
 
 /** When another device asks to see all notifications here, prompt the user; granting needs biometric auth. */

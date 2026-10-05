@@ -14,6 +14,8 @@ object Changelog {
                 "Settings split into General (pairing, devices, app lock, internet sync) and a page for each service",
                 "Developer options split the same way, with a new root access option for screen mirroring and app casting on rooted devices",
                 "One changelog, in About",
+                "Reworked back gesture: the page shrinks and follows your finger from either edge with the previous page showing behind, then slides away when you let go, or settles back if you change your mind",
+                "Going back returns you to the same scroll position you left, and the tablet side rail no longer makes pages jump sideways",
                 "New icons and app logo",
             ),
         ),
