@@ -54,17 +54,34 @@ object SyncEngine {
     private const val DISCOVERY_WINDOW_MS = 120_000L
 
     /** Messages every device gets, even one sync is turned off with: they carry names and on/off state. */
-    private val CONTROL = setOf("hello", "apps")
+    private val CONTROL = setOf("hello", "apps", "direct")
 
-    /** How we last reached another device. [host] is set while it's on this network. */
+    /** Fixed port the Wi-Fi Direct host listens on, so joining devices can say hello without mDNS. */
+    private const val DIRECT_PORT = 47291
+
+    /** Wait this long after a trigger before trying Wi-Fi Direct, so mDNS gets to find the Wi-Fi route first. */
+    private const val DIRECT_CHECK_DELAY_MS = 8_000L
+
+    /** After another device asks us to link directly, keep the link at least this long. */
+    private const val DIRECT_ASKED_HOLD_MS = 5 * 60_000L
+
+    /**
+     * How we last reached another device. [host] is set while it's on this network, [direct] while
+     * it's linked over Wi-Fi Direct; with both, either one can take over if the other fails.
+     */
     data class Link(
         val host: InetAddress? = null,
         val port: Int = 0,
         val lanSeen: Long = 0,
         val cloudSeen: Long = 0,
-    )
+        val direct: InetAddress? = null,
+        val directPort: Int = 0,
+    ) {
+        /** Reachable without the internet relay. */
+        val local get() = host != null || direct != null
+    }
 
-    enum class Via { Lan, Internet, Offline }
+    enum class Via { Lan, Direct, Internet, Offline }
 
     data class Status(
         val running: Boolean = false,
@@ -79,6 +96,7 @@ object SyncEngine {
             val l = links[id] ?: return Via.Offline
             return when {
                 l.host != null -> Via.Lan
+                l.direct != null -> Via.Direct
                 System.currentTimeMillis() - l.cloudSeen < ONLINE_WINDOW_MS -> Via.Internet
                 else -> Via.Offline
             }
@@ -105,6 +123,8 @@ object SyncEngine {
 
     @Volatile private var crypto: Crypto? = null
     private var server: ServerSocket? = null
+    private var directServer: ServerSocket? = null
+    private var directCheck: java.util.concurrent.ScheduledFuture<*>? = null
     private var nsd: NsdManager? = null
     private var registration: NsdManager.RegistrationListener? = null
     private var discovery: NsdManager.DiscoveryListener? = null
@@ -148,6 +168,8 @@ object SyncEngine {
             watchNetwork()
             // If we were sharing when the process stopped, show the ongoing notice again.
             refreshSharingNotice()
+            WifiDirect.start(app, c, ::onDirectLinked)
+            scheduleDirectCheck()
         } catch (e: Exception) {
             Log.e(TAG, "start failed", e)
             _status.update { it.copy(lastError = "Could not start: ${e.message}") }
@@ -165,6 +187,10 @@ object SyncEngine {
         registration = null
         runCatching { server?.close() }
         server = null
+        directCheck?.cancel(false)
+        WifiDirect.stop()
+        runCatching { directServer?.close() }
+        directServer = null
         CloudSync.stop()
         crypto = null
         _status.value = Status(paired = SyncPrefs.secret(app) != null)
@@ -326,7 +352,7 @@ object SyncEngine {
         val origin = Mirror.splitKey(localKey)?.first ?: return onResult(false)
         scope.launch {
             val found = withTimeoutOrNull(timeoutMs) {
-                while (_status.value.links[origin]?.host == null && !CloudSync.state.value.connected) delay(250)
+                while (_status.value.links[origin]?.local != true && !CloudSync.state.value.connected) delay(250)
             } != null
             if (found) sendBack(localKey, payload, onResult) else onResult(false)
         }
@@ -361,10 +387,14 @@ object SyncEngine {
         val frame = c.seal(payload.toString().toByteArray())
         var delivered = false
         val viaRelay = mutableListOf<String>()
+        val directFirst = SyncPrefs.directAlways(app)
+        val type = payload.optString("t")
         targets.forEach { id ->
             val link = links[id]
-            if (link?.host != null && sendLan(id, link, frame, payload.optString("t"))) delivered = true
-            else viaRelay += id
+            // Wi-Fi first (Wi-Fi Direct first when forced in developer options), then the other one.
+            val sent = link != null && if (directFirst) sendDirect(id, link, frame, type) || sendLan(id, link, frame, type)
+            else sendLan(id, link, frame, type) || sendDirect(id, link, frame, type)
+            if (sent) delivered = true else viaRelay += id
         }
         // Only devices that joined the relay room can get it there.
         val relayTargets = viaRelay.filter { it in members }
@@ -394,8 +424,8 @@ object SyncEngine {
         }
     }
 
-    private fun sendLan(id: String, link: Link, frame: ByteArray, type: String): Boolean = try {
-        write(link.host!!, link.port, frame)
+    private fun sendLan(id: String, link: Link, frame: ByteArray, type: String): Boolean = link.host != null && try {
+        write(link.host, link.port, frame)
         _status.update { it.copy(lastError = null) }
         true
     } catch (e: Exception) {
@@ -411,8 +441,22 @@ object SyncEngine {
                 lastError = if (CloudSync.state.value.connected) null else "Can't reach $name: ${e.message}",
             )
         }
-        // Lost the LAN route: scan again to re-find it.
+        // Lost the LAN route: scan again to re-find it, and fall back to Wi-Fi Direct if it's gone.
         ensureDiscovery()
+        scheduleDirectCheck()
+        false
+    }
+
+    private fun sendDirect(id: String, link: Link, frame: ByteArray, type: String): Boolean = link.direct != null && try {
+        write(link.direct, link.directPort, frame)
+        true
+    } catch (e: Exception) {
+        Log.w(TAG, "send $type to $id over Wi-Fi Direct failed", e)
+        _status.update {
+            val l = it.links[id]
+            if (l == null || l.direct != link.direct) it else it.copy(links = it.links + (id to l.copy(direct = null)))
+        }
+        scheduleDirectCheck()
         false
     }
 
@@ -433,7 +477,7 @@ object SyncEngine {
         val links = _status.value.links
         val reachable = _peers.value.values.filter {
             it.active && (restrictTo == null || it.id in restrictTo) &&
-                (links[it.id]?.host != null || System.currentTimeMillis() - (links[it.id]?.cloudSeen ?: 0) < ONLINE_WINDOW_MS)
+                (links[it.id]?.local == true || System.currentTimeMillis() - (links[it.id]?.cloudSeen ?: 0) < ONLINE_WINDOW_MS)
         }
         return reachable.joinToString(", ") { it.name }.ifEmpty { null }
     }
@@ -569,8 +613,10 @@ object SyncEngine {
         scope.launch {
             delay((500L..2500L).random())
             val links = _status.value.links
-            val elsewhere = CloudSync.state.value.members.keys.any { it != myId && links[it]?.host == null }
+            val elsewhere = CloudSync.state.value.members.keys.any { it != myId && links[it]?.local != true }
             if (elsewhere && System.currentTimeMillis() - lastHelloAt > 10_000) sendHello(reply = false)
+            // Some device isn't on this network: maybe it's nearby, try linking directly.
+            if (elsewhere) scheduleDirectCheck()
         }
     }
 
@@ -601,11 +647,20 @@ object SyncEngine {
 
         val now = System.currentTimeMillis()
         val name = msg.optString("name", "Device")
+        val direct = WifiDirect.isDirectAddress(from)
         _status.update {
             val l = it.links[senderId] ?: Link()
             it.copy(
-                links = it.links + (senderId to if (from != null) l.copy(host = from, port = msg.optInt("port"), lanSeen = now) else l.copy(cloudSeen = now)),
-                lastEvent = if (from != null) "Connected to $name" else "Connected to $name via internet",
+                links = it.links + (senderId to when {
+                    from == null -> l.copy(cloudSeen = now)
+                    direct -> l.copy(direct = from, directPort = msg.optInt("port"), lanSeen = now)
+                    else -> l.copy(host = from, port = msg.optInt("port"), lanSeen = now)
+                }),
+                lastEvent = when {
+                    from == null -> "Connected to $name via internet"
+                    direct -> "Connected to $name over Wi-Fi Direct"
+                    else -> "Connected to $name"
+                },
                 lastError = null,
             )
         }
@@ -615,7 +670,11 @@ object SyncEngine {
             updatePeer(senderId) { it.copy(name = name, lastSeen = now) }
         }
         // Reached a device on the LAN: once they're all reachable, stop scanning.
-        if (from != null) stopDiscoveryIfSettled()
+        if (from != null && !direct) {
+            stopDiscoveryIfSettled()
+            // Everyone back on the same Wi-Fi: Wi-Fi Direct isn't needed any more.
+            if (!SyncPrefs.directAlways(app) && WifiDirect.state.value.phase != WifiDirect.Phase.Idle) scheduleDirectCheck()
+        }
 
         val t = msg.optString("t")
         // Turned off here: only its name, on/off state, and the separately-consented sharing get through.
@@ -645,6 +704,8 @@ object SyncEngine {
             }
             "apps" -> onPeerApps(senderId, msg)
             "allow" -> onRemoteAllow(msg)
+            // Another device couldn't reach us otherwise and is trying Wi-Fi Direct: try too.
+            "direct" -> checkDirect(askedBy = senderId)
             "post" -> {
                 localize(msg, senderId)
                 History.record(app, History.Direction.Received, senderId, name, msg)
@@ -773,6 +834,7 @@ object SyncEngine {
     fun wake() = io.execute {
         synchronized(this@SyncEngine) { if (_status.value.running && discovery == null) ensureDiscovery() }
         refreshNetwork() // location access may have been granted in system settings meanwhile
+        scheduleDirectCheck()
     }
 
     @Synchronized
@@ -802,6 +864,66 @@ object SyncEngine {
         }
         _status.update { it.copy(lastEvent = "Found a device at ${host.hostAddress}") }
         helloAt(host, port)
+    }
+
+    // ------------------------------------------------------------ Wi-Fi Direct
+
+    /** When another device last asked us to link over Wi-Fi Direct. */
+    @Volatile private var directAskedAt = 0L
+
+    /** Check soon whether Wi-Fi Direct is needed; repeated triggers merge into one check. */
+    @Synchronized
+    fun scheduleDirectCheck(delayMs: Long = DIRECT_CHECK_DELAY_MS) {
+        if (!_status.value.running) return
+        directCheck?.cancel(false)
+        directCheck = timeouts.schedule({ checkDirect(askedBy = null) }, delayMs, TimeUnit.MILLISECONDS)
+    }
+
+    /**
+     * Opens a Wi-Fi Direct window when some device we sync with can't be reached on this network,
+     * and closes our group once everyone is back on the same Wi-Fi. The device with the lowest id
+     * hosts; the others join. Unless [asked] by another device, it asks the missing ones (through
+     * the internet relay, if they're there) to try at the same time. A device that asks us is always
+     * tried, even if we still see it on Wi-Fi: the link may only be broken in its direction.
+     */
+    private fun checkDirect(askedBy: String?) {
+        if (!_status.value.running) return
+        if (askedBy != null) directAskedAt = System.currentTimeMillis()
+        val links = _status.value.links
+        val always = SyncPrefs.directAlways(app)
+        val active = _peers.value.values.filter { it.active }.map { it.id }
+        val missing = active.filter { id -> id == askedBy || if (always) links[id]?.direct == null else links[id]?.host == null }
+        if (missing.isEmpty()) {
+            // Stay a while for a device that asked: it may not see us on Wi-Fi even though we see it.
+            val askedLately = System.currentTimeMillis() - directAskedAt < DIRECT_ASKED_HOLD_MS
+            if (!always && !askedLately && active.isNotEmpty() && active.all { links[it]?.host != null }) WifiDirect.release()
+            return
+        }
+        val host = (active + myId).min() == myId
+        if (askedBy != null) Log.i(TAG, "Wi-Fi Direct: asked by $askedBy, state ${WifiDirect.state.value.phase}")
+        if (WifiDirect.want(host) && askedBy == null) {
+            Log.i(TAG, "Wi-Fi Direct: trying (${if (host) "hosting" else "joining"}) for ${missing.size} device(s)")
+            missing.forEach { sendTo(it, JSONObject().put("t", "direct")) }
+        }
+    }
+
+    /** Our Wi-Fi Direct group is up: listen on its fixed port and, unless we host it, say hello to the host. */
+    private fun onDirectLinked(hostAddress: InetAddress?) = io.execute {
+        synchronized(this) {
+            if (directServer == null && _status.value.running) {
+                directServer = runCatching { ServerSocket(DIRECT_PORT) }
+                    .onFailure { Log.w(TAG, "Wi-Fi Direct port busy", it) }
+                    .getOrNull()
+                    ?.also { ss -> io.execute { acceptLoop(ss) } }
+            }
+        }
+        if (hostAddress != null) helloAt(hostAddress, DIRECT_PORT)
+    }
+
+    /** The Wi-Fi Direct setting, the developer option or the permission changed. */
+    fun directSettingsChanged() {
+        WifiDirect.refresh()
+        scheduleDirectCheck(500)
     }
 
     /** Capabilities of the current default network, as last reported by [watchNetwork]'s callback. */
@@ -845,6 +967,7 @@ object SyncEngine {
             override fun onAvailable(network: Network) {
                 if (first) { first = false; return }
                 io.execute { rediscover() }
+                scheduleDirectCheck()
             }
             override fun onCapabilitiesChanged(network: Network, caps: NetworkCapabilities) {
                 networkCaps = caps
@@ -853,9 +976,11 @@ object SyncEngine {
             override fun onLost(network: Network) {
                 networkCaps = null
                 reportNetwork(null)
+                // Wi-Fi Direct links don't go through this network, so they stay.
                 _status.update { s ->
                     s.copy(links = s.links.mapValues { it.value.copy(host = null) }, lastEvent = "Network lost")
                 }
+                scheduleDirectCheck()
             }
         }
         networkCallback = cb

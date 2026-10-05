@@ -43,6 +43,8 @@ object SyncPrefs {
     private const val KEY_INTRO_SEEN = "intro_seen"
     private const val KEY_BRIDGE_APPS = "bridge_apps"
     private const val KEY_USE_ROOT = "use_root"
+    private const val KEY_WIFI_DIRECT = "wifi_direct"
+    private const val KEY_DIRECT_ALWAYS = "wifi_direct_always"
 
     private fun prefs(c: Context): SharedPreferences =
         c.applicationContext.getSharedPreferences(FILE, Context.MODE_PRIVATE)
@@ -243,6 +245,14 @@ object SyncPrefs {
     /** Developer option: let screen mirroring and app casting use root (granted by the root manager). */
     fun useRoot(c: Context): Boolean = prefs(c).getBoolean(KEY_USE_ROOT, false)
     fun setUseRoot(c: Context, v: Boolean) = prefs(c).edit().putBoolean(KEY_USE_ROOT, v).apply()
+
+    /** Link devices over Wi-Fi Direct when they can't reach each other on a network. On by default. */
+    fun wifiDirect(c: Context): Boolean = prefs(c).getBoolean(KEY_WIFI_DIRECT, true)
+    fun setWifiDirect(c: Context, v: Boolean) = prefs(c).edit().putBoolean(KEY_WIFI_DIRECT, v).apply()
+
+    /** Developer option: use Wi-Fi Direct even with every device on the same Wi-Fi (for testing). */
+    fun directAlways(c: Context): Boolean = prefs(c).getBoolean(KEY_DIRECT_ALWAYS, false)
+    fun setDirectAlways(c: Context, v: Boolean) = prefs(c).edit().putBoolean(KEY_DIRECT_ALWAYS, v).apply()
 
     fun showSystemApps(c: Context): Boolean = prefs(c).getBoolean(KEY_SHOW_SYSTEM, false)
     fun setShowSystemApps(c: Context, v: Boolean) = prefs(c).edit().putBoolean(KEY_SHOW_SYSTEM, v).apply()

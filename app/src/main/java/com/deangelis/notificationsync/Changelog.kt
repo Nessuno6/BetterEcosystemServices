@@ -6,6 +6,16 @@ object Changelog {
 
     val releases = listOf(
         Release(
+            "3.1",
+            listOf(
+                "Wi-Fi Direct: when your devices can't find each other on a Wi-Fi network (public Wi-Fi, or no Wi-Fi at all), nearby devices now link up directly, with no router or internet",
+                "Joins on its own, without invitations to accept: the link's name and password come from your pairing code, and it's encrypted like everything else",
+                "Only runs while it's needed and closes when nobody is using it; steps aside while Quick Share or screen casting use Wi-Fi Direct",
+                "Turn it on or off in Settings → General → Wi-Fi Direct (it asks for access to nearby devices)",
+                "Devices show how they're connected: same Wi-Fi, Wi-Fi Direct or internet",
+            ),
+        ),
+        Release(
             "3.0",
             listOf(
                 "New home: the app is now a set of services for your devices, starting with Notification sync, with Screen mirroring and App casting coming next",

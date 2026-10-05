@@ -698,6 +698,17 @@ private fun GeneralSettingsScreen(tick: Int, onBack: () -> Unit, onOpenDevices: 
             key = "security-footer",
         )
 
+        // Direct link between the devices, for when there's no shared Wi-Fi
+        sectionHeader("Wi-Fi Direct")
+        item(key = "direct") { WifiDirectGroup(tick) }
+        footnote(
+            "When your devices can't find each other on a Wi-Fi network, like on public Wi-Fi or with no Wi-Fi " +
+                "around, they link up directly over Wi-Fi Direct, with no router or internet. They need to be near " +
+                "each other with Wi-Fi turned on. It only runs while it's needed, and pauses while another app " +
+                "(like Quick Share or screen casting) is using Wi-Fi Direct.",
+            key = "direct-footer",
+        )
+
         // Internet relay through Firebase
         sectionHeader("Internet sync")
         item(key = "cloud") {
@@ -940,6 +951,65 @@ private fun NotificationSettingsScreen(tick: Int, onBack: () -> Unit) {
             )
         }
 
+    }
+}
+
+/** The Wi-Fi Direct switch and what it's doing; asks for the Nearby devices permission when needed. */
+@Composable
+private fun WifiDirectGroup(tick: Int) {
+    val ctx = LocalContext.current
+    val c = OneUi.colors
+    val direct by WifiDirect.state.collectAsState()
+    val status by SyncEngine.status.collectAsState()
+    val peers by SyncEngine.peers.collectAsState()
+    var on by remember { mutableStateOf(SyncPrefs.wifiDirect(ctx)) }
+    var permTick by remember { mutableIntStateOf(0) }
+    val permitted = remember(tick, permTick) { WifiDirect.hasPermission(ctx) }
+    val permLauncher = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { ok ->
+        permTick++
+        if (!ok && !(ctx as Activity).shouldShowRequestPermissionRationale(Manifest.permission.NEARBY_WIFI_DEVICES)) {
+            // Denied for good: only the app's settings page can grant it now.
+            ctx.startActivity(Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, "package:${ctx.packageName}".toUri()))
+        }
+        SyncEngine.directSettingsChanged()
+    }
+    LaunchedEffect(permitted) { SyncEngine.directSettingsChanged() }
+    val linkedNames = peers.values.filter { status.via(it.id) == SyncEngine.Via.Direct || status.links[it.id]?.direct != null }
+        .joinToString(", ") { it.name }
+
+    OneUiGroup {
+        OneUiRow(
+            title = "Connect directly",
+            summary = when {
+                !on -> "Off · devices only sync on the same Wi-Fi or over the internet"
+                !permitted -> "Allow access to nearby devices to use it"
+                linkedNames.isNotEmpty() -> "Connected to $linkedNames"
+                else -> when (direct.phase) {
+                    WifiDirect.Phase.WifiOff -> "Turn on Wi-Fi to use it"
+                    WifiDirect.Phase.Joining -> "Looking for your devices nearby…"
+                    WifiDirect.Phase.Hosting -> "Waiting for your devices nearby…"
+                    WifiDirect.Phase.Joined -> "Connecting…"
+                    WifiDirect.Phase.Busy -> "Paused · another app is using Wi-Fi Direct"
+                    else -> direct.error ?: "Ready · used when your devices aren't on the same Wi-Fi"
+                }
+            },
+            summaryColor = when {
+                on && !permitted -> c.primary
+                on && linkedNames.isNotEmpty() -> c.success
+                else -> c.textSecondary
+            },
+            leading = { Icon(painterResource(R.drawable.ic_wifi_direct), null, tint = c.primary, modifier = Modifier.size(24.dp)) },
+            onClick = {
+                on = !on
+                SyncPrefs.setWifiDirect(ctx, on)
+                SyncEngine.directSettingsChanged()
+                if (on && !permitted) permLauncher.launch(Manifest.permission.NEARBY_WIFI_DEVICES)
+            },
+            trailing = {
+                if (on && !permitted) OneUiTextAction("Allow") { permLauncher.launch(Manifest.permission.NEARBY_WIFI_DEVICES) }
+                else OneUiSwitch(on)
+            },
+        )
     }
 }
 
@@ -1194,6 +1264,8 @@ private fun DevGeneralScreen(onBack: () -> Unit) {
     WatchQuota()
     var password by remember { mutableStateOf("") }
     var wrong by remember { mutableStateOf(false) }
+    var directAlways by remember { mutableStateOf(SyncPrefs.directAlways(ctx)) }
+    val direct by WifiDirect.state.collectAsState()
 
     OneUiScreen(
         title = "General",
@@ -1201,6 +1273,28 @@ private fun DevGeneralScreen(onBack: () -> Unit) {
         onNavigate = onBack,
         subtitle = { Text("Developer options", style = MaterialTheme.typography.bodyMedium, color = c.textSecondary) },
     ) {
+        sectionHeader("Wi-Fi Direct")
+        item(key = "direct-always") {
+            OneUiGroup {
+                OneUiSwitchRow(
+                    title = "Use Wi-Fi Direct on the same Wi-Fi",
+                    summary = "Link and send over Wi-Fi Direct even when the devices see each other on Wi-Fi · " +
+                        direct.phase.name.lowercase() + (if (direct.members > 0) " · ${direct.members} linked" else ""),
+                    checked = directAlways,
+                    onCheckedChange = {
+                        directAlways = it
+                        SyncPrefs.setDirectAlways(ctx, it)
+                        SyncEngine.directSettingsChanged()
+                    },
+                )
+            }
+        }
+        footnote(
+            "For testing Wi-Fi Direct at home. Set it on every device; turn it off afterwards, since it keeps the " +
+                "Wi-Fi Direct group open.",
+            key = "direct-always-footer",
+        )
+
         sectionHeader("Internet sync limit")
         item(key = "limit") {
             OneUiGroup {
@@ -1794,7 +1888,8 @@ private fun maskCode(formatted: String): String = formatted.map { if (it == '-')
 private fun connectionSummary(peer: PeerInfo, status: SyncEngine.Status): String {
     val link = status.links[peer.id]
     return when (status.via(peer.id)) {
-        SyncEngine.Via.Lan -> "Same Wi-Fi · ${link?.host?.hostAddress}"
+        SyncEngine.Via.Lan -> "Same Wi-Fi · ${link?.host?.hostAddress}" + if (link?.direct != null) " · Wi-Fi Direct too" else ""
+        SyncEngine.Via.Direct -> "Wi-Fi Direct · ${link?.direct?.hostAddress}"
         SyncEngine.Via.Internet -> "Via internet · last contact ${DateFormat.getTimeInstance(DateFormat.SHORT).format(Date(link!!.cloudSeen))}"
         SyncEngine.Via.Offline -> "Not connected"
     }

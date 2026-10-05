@@ -66,6 +66,12 @@ private val IntroPoints = listOf(
             "the other without leaving your network.",
     ),
     IntroPoint(
+        R.drawable.ic_wifi_direct,
+        "Or straight to each other",
+        "With no shared Wi-Fi, like on public Wi-Fi or with none around, nearby devices link up over " +
+            "Wi-Fi Direct, with no router or internet.",
+    ),
+    IntroPoint(
         R.drawable.ic_globe,
         "Over the internet everywhere else",
         "Sign in with Google to keep syncing when you're out or on public Wi-Fi. Firebase only passes " +

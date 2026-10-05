@@ -193,8 +193,8 @@ internal fun HomeScreen(tick: Int, onOpen: (Service) -> Unit, onOpenGeneral: () 
             }
         }
         footnote(
-            "Everything travels directly between your devices over Wi-Fi, or through Firebase when they're " +
-                "apart, always end-to-end encrypted with your pairing code.",
+            "Everything travels directly between your devices over Wi-Fi or Wi-Fi Direct, or through Firebase " +
+                "when they're apart, always end-to-end encrypted with your pairing code.",
             key = "home-footer",
         )
     }
@@ -306,7 +306,7 @@ internal fun AboutScreen(
                     Text(
                         "Makes your devices work together: notifications from one show up on the others, and " +
                             "screen mirroring and app casting are on the way. Everything travels directly " +
-                            "between your devices over Wi-Fi, or through Firebase when they're apart, always " +
+                            "between your devices over Wi-Fi or Wi-Fi Direct, or through Firebase when they're apart, always " +
                             "encrypted with your pairing code.",
                         style = MaterialTheme.typography.bodyMedium,
                         color = c.textSecondary,

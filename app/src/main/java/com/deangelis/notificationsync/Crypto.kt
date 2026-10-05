@@ -20,6 +20,9 @@ class Crypto(secret: String) {
     /** Private mailbox name for the internet relay; unlike [groupId] it's never broadcast. */
     val roomId: String
 
+    /** Password of the devices' own Wi-Fi Direct group; like [roomId], never broadcast. */
+    val directPassphrase: String
+
     init {
         val mac = Mac.getInstance("HmacSHA256")
         mac.init(SecretKeySpec(normalize(secret).toByteArray(), "HmacSHA256"))
@@ -28,7 +31,12 @@ class Crypto(secret: String) {
             .take(4).joinToString("") { "%02x".format(it) }
         roomId = mac.doFinal("notifsync-room-v1".toByteArray())
             .take(16).joinToString("") { "%02x".format(it) }
+        directPassphrase = mac.doFinal("notifsync-p2p-v1".toByteArray())
+            .take(16).joinToString("") { "%02x".format(it) }
     }
+
+    /** Name of the devices' own Wi-Fi Direct group (Android requires the "DIRECT-xy" prefix). */
+    val directName get() = "DIRECT-NS-$groupId"
 
     fun seal(plain: ByteArray): ByteArray {
         val nonce = ByteArray(NONCE_LEN).also(random::nextBytes)
