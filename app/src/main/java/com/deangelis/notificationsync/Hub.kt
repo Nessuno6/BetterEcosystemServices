@@ -120,6 +120,7 @@ internal fun rememberLinkStatus(): LinkStatus {
     val peers by SyncEngine.peers.collectAsState()
     val connected = peers.values.filter { it.active && status.via(it.id) != SyncEngine.Via.Offline }
     return when {
+        status.paused -> LinkStatus(c.textSecondary, "Connections paused")
         SyncPrefs.secret(ctx) == null -> LinkStatus(c.textSecondary, "Not paired")
         connected.size == 1 -> LinkStatus(c.success, "Connected to ${connected[0].name}")
         connected.isNotEmpty() -> LinkStatus(c.success, "Connected to ${connected.size} devices")
@@ -152,12 +153,26 @@ internal fun HomeScreen(tick: Int, onOpen: (Service) -> Unit, onOpenGeneral: () 
     val castCasting by AppCast.casting.collectAsState()
     val castViewing by AppCast.viewing.collectAsState()
     val rooted = remember(tick) { Privileged.enabled(ctx) }
+    val paused = SyncEngine.status.collectAsState().value.paused
 
     OneUiScreen(
         title = "Better Ecosystem Services",
         logo = if (isSystemInDarkTheme()) R.drawable.logo_dark else R.drawable.logo_light,
         subtitle = { LinkSubtitle(link) },
     ) {
+        if (paused) {
+            item(key = "paused") {
+                OneUiGroup(Modifier.padding(top = 8.dp)) {
+                    OneUiRow(
+                        title = "Connections paused",
+                        summary = "Nothing syncs until you turn them back on. Tap here, or use the Device links tile in the quick panel",
+                        summaryColor = c.primary,
+                        leading = { StatusDot(c.warning) },
+                        onClick = { SyncEngine.setPaused(ctx, false) },
+                    )
+                }
+            }
+        }
         if (!paired) {
             item(key = "pair") {
                 OneUiGroup(Modifier.padding(top = 8.dp)) {

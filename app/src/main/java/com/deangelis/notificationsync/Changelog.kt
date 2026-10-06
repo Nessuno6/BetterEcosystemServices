@@ -6,6 +6,15 @@ object Changelog {
 
     val releases = listOf(
         Release(
+            "3.5",
+            listOf(
+                "New Device links tile in the quick panel: cuts every connection the app has in one tap (and brings them back), for when another feature needs your Wi-Fi to itself",
+                "Fixed: with one device on mobile data and the other offline, Wi-Fi Direct could keep trying in the background and break Samsung's Auto Hotspot or using the phone as a toolbar in Samsung Notes until both devices restarted",
+                "Wi-Fi Direct no longer starts on its own on mobile data or on a hotspot, where it made the phone ask to disconnect Wi-Fi Direct devices before Auto Hotspot could turn on (and Auto Hotspot failed while nobody answered)",
+                "Wi-Fi Direct also gives Auto Hotspot a minute to link your devices first, and waits longer after each try that finds nobody",
+            ),
+        ),
+        Release(
             "3.4.1",
             listOf(
                 "Fixed: a mirrored screen or cast app could stay black when it opened right away (most often in a pop-up window)",

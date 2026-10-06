@@ -165,6 +165,21 @@
                 android:name="android.service.notification.default_filter_types"
                 android:value="conversations|alerting|silent" />
         </service>
+        <!-- Quick panel tile: cut every connection, so Auto Hotspot and the like get the Wi-Fi radio. -->
+        <service
+            android:name=".PauseTile"
+            android:exported="true"
+            android:icon="@drawable/ic_devices"
+            android:label="@string/pause_tile_label"
+            android:permission="android.permission.BIND_QUICK_SETTINGS_TILE">
+            <intent-filter>
+                <action android:name="android.service.quicksettings.action.QS_TILE" />
+            </intent-filter>
+            <meta-data
+                android:name="android.service.quicksettings.TOGGLEABLE_TILE"
+                android:value="true" />
+        </service>
+
         <!-- Shizuku: an alternative to root for screen mirroring and app casting (runs as the ADB shell). -->
         <provider
             android:name="rikka.shizuku.ShizukuProvider"

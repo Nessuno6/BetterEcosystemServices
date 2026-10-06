@@ -49,6 +49,7 @@ object SyncPrefs {
     private const val KEY_MIRROR_QUALITY = "mirror_quality"
     private const val KEY_MIRROR_AUDIO = "mirror_audio"
     private const val KEY_DIRECT_ALWAYS = "wifi_direct_always"
+    private const val KEY_PAUSED = "connections_paused"
 
     private fun prefs(c: Context): SharedPreferences =
         c.applicationContext.getSharedPreferences(FILE, Context.MODE_PRIVATE)
@@ -277,6 +278,10 @@ object SyncPrefs {
     /** Developer option: use Wi-Fi Direct even with every device on the same Wi-Fi (for testing). */
     fun directAlways(c: Context): Boolean = prefs(c).getBoolean(KEY_DIRECT_ALWAYS, false)
     fun setDirectAlways(c: Context, v: Boolean) = prefs(c).edit().putBoolean(KEY_DIRECT_ALWAYS, v).apply()
+
+    /** Every connection is cut (quick panel tile): no Wi-Fi, Wi-Fi Direct or internet links until turned back on. */
+    fun paused(c: Context): Boolean = prefs(c).getBoolean(KEY_PAUSED, false)
+    fun setPaused(c: Context, v: Boolean) = prefs(c).edit().putBoolean(KEY_PAUSED, v).commit()
 
     fun showSystemApps(c: Context): Boolean = prefs(c).getBoolean(KEY_SHOW_SYSTEM, false)
     fun setShowSystemApps(c: Context, v: Boolean) = prefs(c).edit().putBoolean(KEY_SHOW_SYSTEM, v).apply()

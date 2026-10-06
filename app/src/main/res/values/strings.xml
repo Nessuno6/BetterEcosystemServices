@@ -2,4 +2,5 @@
     <string name="app_name">Better Ecosystem Services</string>
     <string name="remote_control_label">Remote control (screen mirroring)</string>
     <string name="remote_control_description">While this screen is mirrored on another of your devices, lets you use it from there: replays the touches and the Back, Home and Recents buttons it sends. It reads nothing on screen and does nothing otherwise.</string>
+    <string name="pause_tile_label">Device links</string>
 </resources>

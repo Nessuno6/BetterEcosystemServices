@@ -46,6 +46,14 @@ object WifiDirect {
     /** A hosted group with nobody in it closes after this long. */
     private const val HOST_IDLE_MS = 90_000L
 
+    /**
+     * After a window that linked nobody, wait this long before the next (doubling each time, up to
+     * [MAX_QUIET_MS]). Trying keeps the radio scanning and switching channels, which breaks Samsung's
+     * Auto Hotspot and other Wi-Fi Direct features if it goes on for long.
+     */
+    private const val FIRST_QUIET_MS = 5 * 60_000L
+    private const val MAX_QUIET_MS = 60 * 60_000L
+
     enum class Phase {
         /** Turned off in Settings, or not paired. */
         Off,
@@ -89,6 +97,11 @@ object WifiDirect {
     private var onLinked: ((InetAddress?) -> Unit)? = null
 
     private var windowEnd = 0L
+    /** Windows in a row that linked nobody, and until when no new one opens on its own. */
+    private var failedWindows = 0
+    @Volatile private var quietUntil = 0L
+    /** Someone linked during the current window. */
+    private var linkedThisWindow = false
     private var joinAttempts = 0
     private var hostIdleSince = 0L
     /** Wi-Fi Direct needs the Wi-Fi radio on. (Its own "disabled" state just means no app is using it yet.) */
@@ -134,16 +147,36 @@ object WifiDirect {
         adoptExisting()
     }
 
-    /** Unpaired or stopping: leave our group and release everything. */
+    /**
+     * Unpaired, paused or stopping: leave our group and release everything. Our group is looked up
+     * rather than trusted to the phase, so one left over from a lost callback is closed too.
+     */
+    @Suppress("MissingPermission") // requestGroupInfo needs it; without it there's no group of ours
     fun stop() = main.post {
+        val m = manager
+        val ch = channel
+        val ours = name
         leave()
         receiver?.let { runCatching { app.unregisterReceiver(it) } }
         receiver = null
-        channel?.close()
         channel = null
         manager = null
         onLinked = null
         _state.value = State()
+        if (m == null || ch == null) return@post
+        m.cancelConnect(ch, null)
+        if (!hasPermission(app)) { ch.close(); return@post }
+        m.requestGroupInfo(ch) { group ->
+            if (group != null && (group.networkName == ours || (!group.passphrase.isNullOrEmpty() && group.passphrase == passphrase))) {
+                Log.i(TAG, "closing our group on stop")
+                m.removeGroup(ch, object : WifiP2pManager.ActionListener {
+                    override fun onSuccess() = ch.close()
+                    override fun onFailure(reason: Int) = ch.close()
+                })
+            } else {
+                ch.close()
+            }
+        }
     }
 
     /** The setting or the permission changed: re-check whether we can run. */
@@ -161,15 +194,19 @@ object WifiDirect {
      * Some device can't be reached otherwise: open a window of trying to link. [host] says whether
      * this device is the one expected to host (the others join). Returns true while this device is
      * hosting or looking (a new window, or one already open), so the caller can ask the others in.
+     * After windows that linked nobody it holds off for a while, unless [force]d (the user asked, or
+     * another device is trying right now).
      */
-    fun want(host: Boolean): Boolean {
+    fun want(host: Boolean, force: Boolean = false): Boolean {
         if (!::app.isInitialized || manager == null) return false
         val s = _state.value.phase
         if (s == Phase.Hosting || s == Phase.Joining) return true
         if (s !in setOf(Phase.Idle, Phase.Busy)) return false
+        if (!force && System.currentTimeMillis() < quietUntil) return false
         main.post {
             windowEnd = System.currentTimeMillis() + WINDOW_MS
             joinAttempts = 0
+            linkedThisWindow = false
             if (host) host() else join()
         }
         return true
@@ -213,6 +250,7 @@ object WifiDirect {
             Log.i(TAG, "window over, giving up for now")
             cancelJoin()
             setPhase(Phase.Idle)
+            windowFailed()
             return
         }
         if (joinAttempts >= JOINS_BEFORE_HOSTING) {
@@ -250,6 +288,8 @@ object WifiDirect {
             // Wi-Fi Direct is in use by something else (Quick Share, Smart View…): don't fight it.
             WifiP2pManager.BUSY -> {
                 setPhase(Phase.Busy, error = "Wi-Fi Direct is in use by another app")
+                // Leave it to the other app for a while (Samsung's own features use it too).
+                windowFailed()
                 // Often it's our own group, left over from before: then it's not busy at all.
                 adoptExisting()
             }
@@ -257,9 +297,25 @@ object WifiDirect {
             else -> if (what == "join" && System.currentTimeMillis() < windowEnd) {
                 // Retried by retryJoin.
             } else {
+                cancelJoin()
                 setPhase(Phase.Idle, error = "Couldn't start Wi-Fi Direct ($reason)")
+                windowFailed()
             }
         }
+    }
+
+    /** A window linked nobody: hold off longer before the next one opens on its own. */
+    private fun windowFailed() {
+        failedWindows++
+        val quiet = (FIRST_QUIET_MS shl (failedWindows - 1).coerceAtMost(4)).coerceAtMost(MAX_QUIET_MS)
+        quietUntil = System.currentTimeMillis() + quiet
+        Log.i(TAG, "linked nobody ($failedWindows in a row), next try in ${quiet / 60_000} min unless asked")
+    }
+
+    private fun linked() {
+        linkedThisWindow = true
+        failedWindows = 0
+        quietUntil = 0L
     }
 
     private val hostIdleCheck = Runnable { checkHostIdle() }
@@ -273,6 +329,7 @@ object WifiDirect {
             Log.i(TAG, "nobody joined, closing the group")
             leave()
             setPhase(Phase.Idle)
+            if (!linkedThisWindow) windowFailed()
             return
         }
         main.postDelayed(hostIdleCheck, HOST_IDLE_MS / 3)
@@ -352,6 +409,7 @@ object WifiDirect {
                     main.postDelayed(hostIdleCheck, HOST_IDLE_MS / 3)
                 }
                 setPhase(Phase.Hosting, members = clients)
+                if (clients > 0) linked()
                 if (!wasLinked && clients > 0) Log.i(TAG, "$clients joined")
                 onLinked?.invoke(null)
             }
@@ -359,6 +417,7 @@ object WifiDirect {
                 main.removeCallbacks(retryJoin)
                 if (phase != Phase.Joined) Log.i(TAG, "joined, host at ${info.groupOwnerAddress}")
                 setPhase(Phase.Joined, members = 1)
+                linked()
                 info.groupOwnerAddress?.let { onLinked?.invoke(it) }
             }
             info?.groupFormed == true -> {

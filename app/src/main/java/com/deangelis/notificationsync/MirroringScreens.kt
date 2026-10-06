@@ -65,7 +65,7 @@ internal fun MirroringScreen(tick: Int, onBack: () -> Unit, onOpenSettings: () -
         if (ScreenMirror.canReach(p.id)) action()
         else {
             // Not on the same Wi-Fi: try linking over Wi-Fi Direct first.
-            SyncEngine.scheduleDirectCheck(0)
+            SyncEngine.scheduleDirectCheck(0, force = true)
             Toast.makeText(ctx, "Looking for ${p.name} nearby over Wi-Fi Direct… try again in a moment", Toast.LENGTH_LONG).show()
         }
     }

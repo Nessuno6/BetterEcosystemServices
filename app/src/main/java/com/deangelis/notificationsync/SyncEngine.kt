@@ -68,6 +68,12 @@ object SyncEngine {
     /** After a device stops answering on Wi-Fi, how long to keep retrying it before trying Wi-Fi Direct. */
     private const val LAN_DROP_DIRECT_DELAY_MS = 20_000L
 
+    /**
+     * Off Wi-Fi, wait this long before trying Wi-Fi Direct: Samsung's Auto Hotspot links the devices
+     * on its own in that time, and Wi-Fi Direct scanning meanwhile can make it fail until a restart.
+     */
+    private const val NO_WIFI_DIRECT_DELAY_MS = 60_000L
+
     /** After another device asks us to link directly, keep the link at least this long. */
     private const val DIRECT_ASKED_HOLD_MS = 5 * 60_000L
 
@@ -97,6 +103,8 @@ object SyncEngine {
         val links: Map<String, Link> = emptyMap(),
         val lastEvent: String? = null,
         val lastError: String? = null,
+        /** Every connection cut from the quick panel tile ([setPaused]). */
+        val paused: Boolean = false,
     ) {
         fun via(id: String): Via {
             val l = links[id] ?: return Via.Offline
@@ -162,7 +170,11 @@ object SyncEngine {
         _sharedWith.value = SyncPrefs.sharedWith(app)
         val secret = SyncPrefs.secret(app)
         if (secret == null) {
-            _status.value = Status(paired = false)
+            _status.value = Status(paired = false, paused = SyncPrefs.paused(app))
+            return
+        }
+        if (SyncPrefs.paused(app)) {
+            _status.value = Status(paired = true, paused = true)
             return
         }
         val c = Crypto(secret)
@@ -211,7 +223,28 @@ object SyncEngine {
         directServer = null
         CloudSync.stop()
         crypto = null
-        _status.value = Status(paired = SyncPrefs.secret(app) != null)
+        _status.value = Status(paired = SyncPrefs.secret(app) != null, paused = SyncPrefs.paused(app))
+    }
+
+    /**
+     * Cuts every connection (or brings them back): ends any casting or mirroring, closes the Wi-Fi
+     * Direct group, the sockets, mDNS and the internet relay, so nothing of ours holds the Wi-Fi radio
+     * while Samsung's own features (Auto Hotspot, phone as a toolbar…) need it. Survives restarts.
+     */
+    fun setPaused(context: Context, paused: Boolean) {
+        app = context.applicationContext
+        SyncPrefs.setPaused(app, paused)
+        if (paused) {
+            ScreenMirror.viewing.value?.let(ScreenMirror::stopViewing)
+            AppCast.viewing.value?.let(AppCast::stopViewing)
+            ScreenShareService.stop(app)
+            AppCastService.stop(app)
+            // After the messages above (same single thread), so they still reach the other devices.
+            sender.execute { stop(); PauseTile.refresh(app) }
+        } else {
+            start(app)
+            PauseTile.refresh(app)
+        }
     }
 
     @Synchronized
@@ -994,12 +1027,30 @@ object SyncEngine {
     /** When another device last asked us to link over Wi-Fi Direct. */
     @Volatile private var directAskedAt = 0L
 
-    /** Check soon whether Wi-Fi Direct is needed; repeated triggers merge into one check. */
+    /**
+     * Check soon whether Wi-Fi Direct is needed; repeated triggers merge into one check. [force] is
+     * the user asking for it: it skips the waits that leave room for Samsung's own links.
+     */
     @Synchronized
-    fun scheduleDirectCheck(delayMs: Long = DIRECT_CHECK_DELAY_MS) {
+    fun scheduleDirectCheck(delayMs: Long = DIRECT_CHECK_DELAY_MS, force: Boolean = false) {
         if (!_status.value.running) return
         directCheck?.cancel(false)
-        directCheck = timeouts.schedule({ checkDirect(askedBy = null) }, delayMs, TimeUnit.MILLISECONDS)
+        val delay = if (force || onWifiNow()) delayMs else maxOf(delayMs, NO_WIFI_DIRECT_DELAY_MS)
+        directCheck = timeouts.schedule({ checkDirect(askedBy = null, force = force) }, delay, TimeUnit.MILLISECONDS)
+    }
+
+    private fun onWifiNow() = networkCaps?.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) == true
+
+    /**
+     * On mobile data, or on a metered Wi-Fi (which is how Android marks a phone's hotspot), the
+     * Wi-Fi radio may be serving Samsung's Auto Hotspot. Starting Wi-Fi Direct there makes the phone
+     * ask "Turn on Mobile Hotspot? Wi-Fi Direct devices will be disconnected" on screen, and Auto
+     * Hotspot fails while nobody answers it. With no network at all, or on a normal Wi-Fi, it's fine.
+     */
+    private fun radioMayBeShared(): Boolean {
+        val caps = networkCaps ?: return false
+        return !caps.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) ||
+            !caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_NOT_METERED)
     }
 
     /**
@@ -1008,14 +1059,23 @@ object SyncEngine {
      * hosts; the others join. Unless [asked] by another device, it asks the missing ones (through
      * the internet relay, if they're there) to try at the same time. A device that asks us is always
      * tried, even if we still see it on Wi-Fi: the link may only be broken in its direction.
+     *
+     * It never starts on its own while [radioMayBeShared] (only when the user asks): those devices
+     * are left to the internet relay or Samsung's Auto Hotspot, and any group of ours is closed.
      */
-    private fun checkDirect(askedBy: String?) {
+    private fun checkDirect(askedBy: String?, force: Boolean = false) {
         if (!_status.value.running) return
         if (askedBy != null) directAskedAt = System.currentTimeMillis()
         val links = _status.value.links
         val always = SyncPrefs.directAlways(app)
         val active = _peers.value.values.filter { it.active }.map { it.id }
-        val missing = active.filter { id -> id == askedBy || if (always) links[id]?.direct == null else links[id]?.host == null }
+        if (!always && !force && radioMayBeShared()) {
+            WifiDirect.release()
+            return
+        }
+        val missing = active.filter { id ->
+            id == askedBy || if (always) links[id]?.direct == null else links[id]?.host == null
+        }
         if (missing.isEmpty()) {
             // Stay a while for a device that asked: it may not see us on Wi-Fi even though we see it.
             val askedLately = System.currentTimeMillis() - directAskedAt < DIRECT_ASKED_HOLD_MS
@@ -1024,7 +1084,7 @@ object SyncEngine {
         }
         val host = (active + myId).min() == myId
         if (askedBy != null) Log.i(TAG, "Wi-Fi Direct: asked by $askedBy, state ${WifiDirect.state.value.phase}")
-        if (WifiDirect.want(host) && askedBy == null) {
+        if (WifiDirect.want(host, force = force || askedBy != null) && askedBy == null) {
             Log.i(TAG, "Wi-Fi Direct: trying (${if (host) "hosting" else "joining"}) for ${missing.size} device(s)")
             missing.forEach { sendTo(it, JSONObject().put("t", "direct")) }
         }
