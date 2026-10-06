@@ -396,7 +396,7 @@ private fun App(tick: Int) {
             "set_notifications" -> NotificationSettingsScreen(tick, onBack = ::back)
             "set_mirroring" -> MirroringSettingsScreen(tick, onBack = ::back)
                 "set_casting" -> CastingSettingsScreen(onBack = ::back)
-            "set_second_screen" -> CastingSettingsScreen(onBack = ::back, title = Service.SecondScreen.title)
+            "set_second_screen" -> ReceiverSettingsScreen(onBack = ::back)
             "devices" -> DevicesScreen(onBack = ::back, onOpenPairing = { navigate("set_general") })
             "networks" -> TrustedNetworksScreen(tick, onBack = ::back)
 

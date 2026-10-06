@@ -160,7 +160,7 @@ class ReceiverService : Service() {
         Log.i(TAG, "source at $sourceIp")
         MiracastReceiver._state.value = MiracastReceiver.State.Connecting(sourceIp)
         updateNotification("Connecting…")
-        val s = RtspSink(InetAddress.getByName(sourceIp), name, object : RtspSink.Listener {
+        val s = RtspSink(InetAddress.getByName(sourceIp), name, ReceiverConfig.mode(this), SyncPrefs.receiverScale(this), object : RtspSink.Listener {
             override fun playing(source: String, width: Int, height: Int) {
                 MiracastReceiver._state.value = MiracastReceiver.State.Showing(source, width, height)
                 updateNotification("Showing $source")
@@ -190,7 +190,8 @@ class ReceiverService : Service() {
     fun touch(type: Int, points: List<Triple<Int, Float, Float>>) = session?.touch(type, points)
 
     private fun openViewer() {
-        val cmd = "am start --user current -n $packageName/${ReceiverActivity::class.java.name}"
+        // Always full screen (windowing mode 1), even where pop-up windows are the default.
+        val cmd = "am start --user current --windowingMode 1 -n $packageName/${ReceiverActivity::class.java.name}"
         Thread {
             if (!Privileged.run(this, cmd)) {
                 runCatching { startActivity(Intent(this, ReceiverActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)) }
@@ -251,7 +252,13 @@ class StopReceiverReceiver : android.content.BroadcastReceiver() {
  * source asks what this display supports (M3), says what it'll send (M4), triggers SETUP (M5); this
  * side then sets up (M6) and plays (M7) and the stream flows over RTP until either side tears down.
  */
-class RtspSink(private val source: InetAddress, private val name: String, private val listener: Listener) {
+class RtspSink(
+    private val source: InetAddress,
+    private val name: String,
+    private val mode: ReceiverConfig.Mode,
+    private val scale: Int,
+    private val listener: Listener,
+) {
     interface Listener {
         fun playing(source: String, width: Int, height: Int)
         fun ended(why: String)
@@ -261,18 +268,7 @@ class RtspSink(private val source: InetAddress, private val name: String, privat
         const val TAG = "MiracastRtsp"
         const val CONTROL_PORT = 7236
         const val RTP_PORT = 19000
-        /**
-         * 1080p60, 720p60, 1920×1200p60 and the mandatory 640×480, H.264 Constrained Baseline and
-         * Constrained High at level 4.2. Native: CEA 1920×1080p60. (Offered every mode, Windows picks
-         * 1024×768.)
-         */
-        const val VIDEO_FORMATS = "40 00 02 10 00000141 20000000 00000000 00 0000 0000 00 none none, 01 10 00000141 20000000 00000000 00 0000 0000 00 none none"
         const val AUDIO_CODECS = "AAC 00000001 00, LPCM 00000002 00"
-        /**
-         * What this display tells the source it is (EDID): "Second screen", 1920×1080 at 60 Hz preferred.
-         * Without one Windows falls back to 1024×768.
-         */
-        const val EDID = "0001 00FFFFFFFFFFFF0008B30100020000000124010380351E780AEE91A3544C99260F5054210800D1C0D10081C001010101010101010101023A801871382D40582C45000F282100001E000000FC005365636F6E642073637265656E000000FD00384C1E5311000A20202020202000000010000000000000000000000000000000C2"
         /** Touches here go back to the source (UIBC), so the PC can be used from this screen. */
         const val UIBC = "input_category_list=GENERIC;generic_cap_list=Mouse, SingleTouch, MultiTouch;hidc_cap_list=none;port=none"
 
@@ -281,7 +277,8 @@ class RtspSink(private val source: InetAddress, private val name: String, privat
         val VESA = listOf(800 to 600, 800 to 600, 1024 to 768, 1024 to 768, 1152 to 864, 1152 to 864, 1280 to 768, 1280 to 768,
             1280 to 800, 1280 to 800, 1360 to 768, 1360 to 768, 1366 to 768, 1366 to 768, 1280 to 1024, 1280 to 1024,
             1400 to 1050, 1400 to 1050, 1440 to 900, 1440 to 900, 1600 to 900, 1600 to 900, 1600 to 1200, 1600 to 1200,
-            1680 to 1024, 1680 to 1024, 1680 to 1050, 1680 to 1050, 1920 to 1200, 1920 to 1200)
+            1680 to 1024, 1680 to 1024, 1680 to 1050, 1680 to 1050, 1920 to 1200, 1920 to 1200,
+            2560 to 1440, 2560 to 1440, 2560 to 1600, 2560 to 1600)
         val HH = listOf(800 to 480, 854 to 480, 864 to 480, 640 to 360, 960 to 540, 848 to 480)
     }
 
@@ -294,8 +291,8 @@ class RtspSink(private val source: InetAddress, private val name: String, privat
     private val pending = HashMap<Int, String>()
     private var presentationUrl: String? = null
     private var sessionId: String? = null
-    private var width = 1920
-    private var height = 1080
+    private var width = mode.width
+    private var height = mode.height
     private var audio = "AAC"
     private var sourceName = "your PC"
 
@@ -400,7 +397,8 @@ class RtspSink(private val source: InetAddress, private val name: String, privat
                     val i = l.indexOf(':'); if (i > 0) l.substring(0, i).trim() to l.substring(i + 1).trim() else null
                 }.toMap()
                 reply(m)
-                params["wfd_video_formats"]?.let(::chooseVideo)
+                // R2 sources answer in wfd2_video_formats (needed above 1920×1200); its table columns line up with R1's.
+                (params["wfd2_video_formats"] ?: params["wfd_video_formats"])?.let(::chooseVideo)
                 params["wfd_audio_codecs"]?.let { audio = it.substringBefore(' ').trim() }
                 params["wfd_presentation_URL"]?.let { presentationUrl = it.substringBefore(' ').trim() }
                 params["intel_friendly_name"]?.let { sourceName = it }
@@ -446,11 +444,12 @@ class RtspSink(private val source: InetAddress, private val name: String, privat
 
     /** This display's answer to each parameter the source asks about. */
     private fun valueOf(param: String): String = when (param) {
-        "wfd_video_formats" -> VIDEO_FORMATS
+        "wfd_video_formats" -> ReceiverConfig.videoFormats(mode)
+        "wfd2_video_formats" -> ReceiverConfig.video2Formats(mode)
         "wfd_audio_codecs" -> AUDIO_CODECS
         "wfd_client_rtp_ports" -> "RTP/AVP/UDP;unicast $RTP_PORT 0 mode=play"
         "wfd_content_protection" -> "none"
-        "wfd_display_edid" -> EDID
+        "wfd_display_edid" -> ReceiverConfig.edid(mode, scale)
         "wfd_coupled_sink" -> "none"
         "wfd_uibc_capability" -> UIBC
         "wfd_standby_resume_capability" -> "none"

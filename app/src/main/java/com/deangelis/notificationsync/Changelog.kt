@@ -6,6 +6,14 @@ object Changelog {
 
     val releases = listOf(
         Release(
+            "3.9",
+            listOf(
+                "Second screen: choose the resolution your PC uses, from 1080p up to this screen's own (2560 × 1600 on a Galaxy Tab S11), and how large Windows draws things on it (100 to 200 %), in Settings → Second screen",
+                "The PC's picture now opens full screen, and can stretch to fill the screen when it's a different shape",
+                "Removed showing this device's desktop on another screen: Second screen is now only about using this device as a screen for your PC",
+            ),
+        ),
+        Release(
             "3.8",
             listOf(
                 "Second screen can now turn this device into a wireless display, like Samsung's Second Screen but without needing Samsung: on a Windows PC press Win+K and choose this device, then extend or duplicate your desktop onto it",

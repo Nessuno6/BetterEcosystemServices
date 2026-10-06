@@ -267,6 +267,18 @@ object SyncPrefs {
     fun setWifiDirect(c: Context, v: Boolean) = prefs(c).edit().putBoolean(KEY_WIFI_DIRECT, v).apply()
 
     /** Screen mirroring picture: 0 = 720p, 1 = 1080p (default), 2 = full resolution. */
+    /** Second screen receiver: the resolution offered (index into ReceiverConfig.available; -1 = native). */
+    fun receiverMode(c: Context): Int = prefs(c).getInt("receiver_mode", -1)
+    fun setReceiverMode(c: Context, v: Int) = prefs(c).edit().putInt("receiver_mode", v).apply()
+
+    /** Second screen receiver: the scaling Windows should use for it, in percent. */
+    fun receiverScale(c: Context): Int = prefs(c).getInt("receiver_scale", 150)
+    fun setReceiverScale(c: Context, v: Int) = prefs(c).edit().putInt("receiver_scale", v).apply()
+
+    /** Second screen receiver: stretch a picture of another shape to fill the screen instead of fitting it. */
+    fun receiverFill(c: Context): Boolean = prefs(c).getBoolean("receiver_fill", false)
+    fun setReceiverFill(c: Context, v: Boolean) = prefs(c).edit().putBoolean("receiver_fill", v).apply()
+
     fun mirrorQuality(c: Context): Int = prefs(c).getInt(KEY_MIRROR_QUALITY, 1)
     fun setMirrorQuality(c: Context, v: Int) = prefs(c).edit().putInt(KEY_MIRROR_QUALITY, v).apply()
 

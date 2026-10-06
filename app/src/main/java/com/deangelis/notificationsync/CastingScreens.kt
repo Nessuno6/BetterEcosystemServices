@@ -122,7 +122,7 @@ internal fun CastingScreen(tick: Int, onBack: () -> Unit, onOpenSettings: () -> 
             item(key = "now") {
                 OneUiGroup {
                     casting?.let { s ->
-                        OneUiRow(if (SecondScreen.isDesktop(s)) "Second screen" else "Casting ${s.appLabel}", summary = "Running on ${s.peerName}",
+                        OneUiRow("Casting ${s.appLabel}", summary = "Running on ${s.peerName}",
                             leading = { StatusDot(c.success) },
                             trailing = { com.deangelis.notificationsync.ui.OneUiTextAction("Stop") { AppCast.stopCasting(ctx) } })
                     }
@@ -243,14 +243,14 @@ private fun CastAppRow(app: CastApp, enabled: Boolean, onClick: () -> Unit) {
     )
 }
 
-/** Settings → App casting (or Second screen): picture quality and Shizuku, both shared with mirroring. */
+/** Settings → App casting: picture quality and Shizuku, both shared with mirroring. */
 @Composable
-internal fun CastingSettingsScreen(onBack: () -> Unit, title: String = "App casting") {
+internal fun CastingSettingsScreen(onBack: () -> Unit) {
     val ctx = LocalContext.current
     val c = OneUi.colors
     var quality by remember { mutableIntStateOf(SyncPrefs.mirrorQuality(ctx)) }
     OneUiScreen(
-        title = title,
+        title = "App casting",
         navigationIcon = R.drawable.ic_back,
         onNavigate = onBack,
         subtitle = { Text("Settings", style = MaterialTheme.typography.bodyMedium, color = c.textSecondary) },

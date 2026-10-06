@@ -1,21 +1,17 @@
 package com.deangelis.notificationsync
 
-import android.content.Intent
-import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.width
-import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.ui.Alignment
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.painterResource
@@ -24,37 +20,23 @@ import com.deangelis.notificationsync.ui.GroupDivider
 import com.deangelis.notificationsync.ui.OneUiGroup
 import com.deangelis.notificationsync.ui.OneUiRow
 import com.deangelis.notificationsync.ui.OneUiScreen
-import com.deangelis.notificationsync.ui.OneUiTextAction
-import com.deangelis.notificationsync.ui.StatusDot
+import com.deangelis.notificationsync.ui.OneUiSegmented
+import com.deangelis.notificationsync.ui.OneUiSwitch
 import com.deangelis.notificationsync.ui.footnote
 import com.deangelis.notificationsync.ui.sectionHeader
 import com.deangelis.notificationsync.ui.theme.OneUi
 
-/** The Second screen service page: pick where this device's second desktop is shown. */
+/** The Second screen service page: this device as a wireless display for a PC. */
 @Composable
 internal fun SecondScreenScreen(tick: Int, onBack: () -> Unit, onOpenSettings: () -> Unit) {
     val ctx = LocalContext.current
     val c = OneUi.colors
-    val peers by SyncEngine.peers.collectAsState()
-    val casting by AppCast.casting.collectAsState()
-    val local by SecondScreen.local.collectAsState()
-    val error by SecondScreen.error.collectAsState()
-    val castError by AppCast.error.collectAsState()
-    val receivers by Miracast.receivers.collectAsState()
-    val scanning by Miracast.scanning.collectAsState()
-    val chromecasts by Chromecast.devices.collectAsState()
+    val rx by MiracastReceiver.state.collectAsState()
+    val rxError by MiracastReceiver.error.collectAsState()
     val privileged = remember(tick) { Privileged.enabled(ctx) }
-
-    // Look for TVs while this page is open.
-    DisposableEffect(privileged) {
-        Chromecast.startDiscovery(ctx)
-        if (privileged) Miracast.scan(ctx)
-        onDispose { Chromecast.stopDiscovery() }
-    }
-
-    val onDevice = casting?.takeIf { SecondScreen.isDesktop(it) }
-    val busy = onDevice != null || local != null
-    val devices = peers.values.filter { it.active }.sortedWith(compareBy({ !AppCast.canReach(it.id) }, { it.name.lowercase() }))
+    val on = rx !is MiracastReceiver.State.Off
+    val mode = remember(tick) { ReceiverConfig.mode(ctx) }
+    val scale = remember(tick) { SyncPrefs.receiverScale(ctx) }
 
     OneUiScreen(
         title = "Second screen",
@@ -62,10 +44,10 @@ internal fun SecondScreenScreen(tick: Int, onBack: () -> Unit, onOpenSettings: (
         onNavigate = onBack,
         subtitle = {
             Text(
-                when {
-                    onDevice != null -> "On ${onDevice.peerName}"
-                    local != null -> local!!.status
-                    else -> "Off"
+                when (val r = rx) {
+                    MiracastReceiver.State.Off -> "Off"
+                    is MiracastReceiver.State.Showing -> "Showing ${r.source}"
+                    else -> "Ready"
                 },
                 style = MaterialTheme.typography.bodyMedium, color = c.textSecondary,
             )
@@ -73,11 +55,8 @@ internal fun SecondScreenScreen(tick: Int, onBack: () -> Unit, onOpenSettings: (
     ) {
         serviceIntro(Service.SecondScreen)
 
-        sectionHeader("Use this device as a second screen")
+        sectionHeader("This device")
         item(key = "receiver") {
-            val rx by MiracastReceiver.state.collectAsState()
-            val rxError by MiracastReceiver.error.collectAsState()
-            val on = rx !is MiracastReceiver.State.Off
             OneUiGroup {
                 OneUiRow(
                     "Wireless display",
@@ -86,7 +65,7 @@ internal fun SecondScreenScreen(tick: Int, onBack: () -> Unit, onOpenSettings: (
                         MiracastReceiver.State.Starting -> "Starting…"
                         is MiracastReceiver.State.Waiting -> "Ready. On your PC press Win+K and choose ${r.name}"
                         is MiracastReceiver.State.Connecting -> "Connecting…"
-                        is MiracastReceiver.State.Showing -> "Showing ${r.source} · ${r.width}×${r.height}"
+                        is MiracastReceiver.State.Showing -> "Showing ${r.source} · ${r.width} × ${r.height}"
                     },
                     summaryColor = when {
                         rx is MiracastReceiver.State.Showing -> c.success
@@ -96,7 +75,7 @@ internal fun SecondScreenScreen(tick: Int, onBack: () -> Unit, onOpenSettings: (
                     },
                     enabled = privileged || on,
                     onClick = { if (on) MiracastReceiver.stop(ctx) else MiracastReceiver.start(ctx) },
-                    trailing = { com.deangelis.notificationsync.ui.OneUiSwitch(on) },
+                    trailing = { OneUiSwitch(on) },
                 )
                 if (rx is MiracastReceiver.State.Showing) {
                     GroupDivider()
@@ -105,129 +84,91 @@ internal fun SecondScreenScreen(tick: Int, onBack: () -> Unit, onOpenSettings: (
                 }
             }
         }
+        if (!privileged) {
+            footnote("Needs Shizuku (Settings → Second screen) or root (Developer options) on this device.", key = "need")
+        }
         footnote(
-            "Like Samsung's Second Screen, without Samsung's: a Windows PC (Win+K, then Win+P to extend or " +
-                "duplicate) or any phone with Miracast can use this device as its screen. Accept the connection here " +
-                "if asked. While it's on, Wi-Fi Direct between your devices pauses.",
-            key = "receiver-note",
+            "On a Windows PC press Win+K and choose this device, then pick Extend, Duplicate or Second screen only. " +
+                "Accept the connection here if asked. While it's on, Wi-Fi Direct between your devices pauses.",
+            key = "how",
         )
 
-        sectionHeader("Show this device's desktop elsewhere")
-
-        val err = error ?: castError?.takeIf { onDevice == null && local == null }
-        if (busy || err != null) {
-            sectionHeader("Now")
-            item(key = "now") {
-                OneUiGroup {
-                    onDevice?.let { s ->
-                        OneUiRow("On ${s.peerName}", summary = "Use it there by touch",
-                            leading = { StatusDot(c.success) },
-                            trailing = { OneUiTextAction("Stop") { SecondScreen.stop(ctx) } })
-                    }
-                    local?.let { l ->
-                        OneUiRow(l.output.name, summary = l.status,
-                            leading = { StatusDot(if (l.connected) c.success else c.warning) },
-                            trailing = { OneUiTextAction("Stop") { SecondScreen.stop(ctx) } })
-                        if (l.connected) {
-                            GroupDivider()
-                            OneUiRow("Control from this device", summary = "Touch a live picture of the second screen",
-                                onClick = { ctx.startActivity(Intent(ctx, SecondScreenRemoteActivity::class.java)) },
-                                trailing = { Chevron() })
-                        }
-                    }
-                    if (err != null && !busy) OneUiRow("Didn't start", summary = err, summaryColor = c.error)
-                }
+        item(key = "settings") {
+            OneUiGroup(Modifier.padding(top = 16.dp)) {
+                OneUiRow("Second screen settings", summary = "${mode.label} · $scale% scaling",
+                    onClick = onOpenSettings, trailing = { Chevron() })
             }
         }
+    }
+}
 
-        if (!privileged) {
-            footnote("Second screen needs Shizuku (Settings → Second screen) or root (Developer options) on this device.", key = "need")
-        }
+/** Settings → Second screen: the resolution and scaling the PC uses, how the picture fills the screen, Shizuku. */
+@Composable
+internal fun ReceiverSettingsScreen(onBack: () -> Unit) {
+    val ctx = LocalContext.current
+    val c = OneUi.colors
+    val modes = remember { ReceiverConfig.available(ctx) }
+    val native = remember { ReceiverConfig.native(ctx) }
+    var mode by remember { mutableIntStateOf(modes.indexOf(ReceiverConfig.mode(ctx))) }
+    var scale by remember { mutableIntStateOf(SyncPrefs.receiverScale(ctx)) }
+    var fill by remember { mutableStateOf(SyncPrefs.receiverFill(ctx)) }
 
-        sectionHeader("Your devices")
-        item(key = "devices") {
+    OneUiScreen(
+        title = "Second screen",
+        navigationIcon = R.drawable.ic_back,
+        onNavigate = onBack,
+        subtitle = { Text("Settings", style = MaterialTheme.typography.bodyMedium, color = c.textSecondary) },
+    ) {
+        sectionHeader("Resolution")
+        item(key = "modes") {
             OneUiGroup {
-                if (devices.isEmpty()) OneUiRow("No devices yet", summary = "Pair a device in Settings → General")
-                devices.forEachIndexed { i, p ->
-                    if (i > 0) GroupDivider(start = 68.dp)
-                    val reach = AppCast.canReach(p.id)
+                modes.forEachIndexed { i, m ->
+                    if (i > 0) GroupDivider()
                     OneUiRow(
-                        p.name,
-                        summary = if (reach) "Opens in a window there, controlled by touch" else "Needs the same Wi-Fi or Wi-Fi Direct",
-                        enabled = reach && privileged && !busy,
-                        leading = {
-                            Icon(painterResource(if (p.tablet) R.drawable.ic_tablet else R.drawable.ic_phone), null,
-                                tint = c.primary, modifier = Modifier.size(28.dp))
+                        m.label,
+                        summary = when {
+                            m == native -> "This screen's own resolution: sharpest"
+                            i == 0 -> "Works with every PC; smoothest over Wi-Fi"
+                            else -> null
                         },
-                        onClick = { SecondScreen.start(ctx, SecondScreen.Output.Device(p.id, p.name)) },
+                        onClick = { mode = i; SyncPrefs.setReceiverMode(ctx, if (m == native) -1 else i) },
+                        trailing = {
+                            if (i == mode) Icon(painterResource(R.drawable.ic_check), null, tint = c.primary, modifier = Modifier.size(22.dp))
+                        },
                     )
                 }
             }
         }
+        footnote(
+            "The PC's desktop on this screen gets this resolution. Above 1920 × 1200 the PC needs Miracast R2; " +
+                "one without it uses 1920 × 1200. Applies from the next connection.",
+            key = "mode-note",
+        )
 
-        sectionHeader("Miracast")
-        item(key = "miracast") {
+        sectionHeader("Scaling on the PC")
+        item(key = "scale") {
+            OneUiSegmented(ReceiverConfig.scales.map { "$it%" }, ReceiverConfig.scales.indexOf(scale).coerceAtLeast(0), {
+                scale = ReceiverConfig.scales[it]; SyncPrefs.setReceiverScale(ctx, scale)
+            }, Modifier.padding(top = 4.dp))
+        }
+        footnote(
+            "How large Windows draws text and apps on this screen. Windows sets it the first time it sees this " +
+                "screen with these settings; you can still change it in Windows' display settings.",
+            key = "scale-note",
+        )
+
+        sectionHeader("Picture")
+        item(key = "fill") {
             OneUiGroup {
-                receivers.forEachIndexed { i, r ->
-                    if (i > 0) GroupDivider(start = 68.dp)
-                    OneUiRow(
-                        r.name,
-                        summary = if (r.available) "Miracast" else "Busy or out of reach",
-                        enabled = r.available && privileged && !busy,
-                        leading = { Icon(painterResource(R.drawable.ic_second_screen), null, tint = c.primary, modifier = Modifier.size(28.dp)) },
-                        onClick = { SecondScreen.start(ctx, SecondScreen.Output.Miracast(r.address, r.name)) },
-                    )
-                }
-                if (receivers.isNotEmpty()) GroupDivider()
                 OneUiRow(
-                    if (scanning) "Looking for displays…" else if (receivers.isEmpty()) "No displays found" else "Look again",
-                    summary = if (scanning) null else "Search again for Miracast displays",
-                    enabled = privileged && !scanning,
-                    onClick = { Miracast.scan(ctx) },
-                    trailing = { if (scanning) CircularProgressIndicator(Modifier.size(20.dp), color = c.primary, strokeWidth = 2.dp) },
+                    "Fill the screen",
+                    summary = if (fill) "A picture of another shape is stretched to the edges"
+                    else "A picture of another shape keeps its shape, with black bars",
+                    onClick = { fill = !fill; SyncPrefs.setReceiverFill(ctx, fill) },
+                    trailing = { OneUiSwitch(fill) },
                 )
             }
         }
-        footnote(
-            "TVs and adapters with Miracast (Screen Mirroring), a Windows PC set to \"Project to this PC\", or a " +
-                "Galaxy tablet with Second Screen on. The display may ask you to accept. While it's connected, Wi-Fi " +
-                "Direct between your devices pauses.",
-            key = "miracast-note",
-        )
-
-        sectionHeader("Chromecast")
-        item(key = "chromecast") {
-            OneUiGroup {
-                if (chromecasts.isEmpty()) {
-                    OneUiRow("Looking for Chromecasts…", summary = "On the same Wi-Fi as this device",
-                        trailing = { CircularProgressIndicator(Modifier.size(20.dp), color = c.primary, strokeWidth = 2.dp) })
-                }
-                chromecasts.forEachIndexed { i, d ->
-                    if (i > 0) GroupDivider(start = 68.dp)
-                    OneUiRow(
-                        d.name,
-                        summary = d.model,
-                        enabled = privileged && !busy,
-                        leading = { Icon(painterResource(R.drawable.ic_second_screen), null, tint = c.primary, modifier = Modifier.size(28.dp)) },
-                        onClick = { SecondScreen.start(ctx, SecondScreen.Output.Chromecast(d)) },
-                    )
-                }
-            }
-        }
-        footnote(
-            "A Chromecast plays the second screen as a live video, a few seconds behind: fine for showing things, " +
-                "slow for typing. Control it from this device. Sound stays on this device.",
-            key = "chromecast-note",
-        )
-        item(key = "settings") {
-            OneUiGroup(Modifier.padding(top = 16.dp)) {
-                OneUiRow("Second screen settings", summary = "Picture quality, Shizuku", onClick = onOpenSettings, trailing = { Chevron() })
-            }
-        }
-        footnote(
-            "Apps open in windows. Use the taskbar along the bottom to open apps, switch between them, and to " +
-                "maximize, snap, close or send a window back to this device (long-press its icon). Home opens the apps list.",
-            key = "footer",
-        )
+        shizukuSection()
     }
 }

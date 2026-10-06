@@ -15,6 +15,8 @@ import android.view.Display
 import android.hardware.display.DisplayManager
 import androidx.core.content.ContextCompat
 import org.json.JSONObject
+import java.io.DataInputStream
+import java.io.DataOutputStream
 import java.net.InetSocketAddress
 import java.net.ServerSocket
 import java.nio.ByteBuffer
@@ -35,6 +37,18 @@ class AppCastService : Service() {
         private const val CHANNEL = "app_cast"
         private const val NOTIFICATION_ID = 0x5c4ee5
         private const val CONNECT_TIMEOUT_MS = 30_000L
+        /** How long the helper gets to create its display and say it's ready. */
+        private const val HELPER_READY_MS = 15_000L
+
+        private const val IN_TOUCH = 'T'.code.toByte()
+        private const val IN_KEY = 'K'.code.toByte()
+        private const val IN_QUIT = 'Q'.code.toByte()
+        private const val IN_KEYFRAME = 'I'.code.toByte()
+        private const val IN_KEYCODE = 'C'.code.toByte()
+        private const val IN_RESIZE = 'S'.code.toByte()
+        private const val OUT_VIDEO = 'V'.code.toByte()
+        private const val OUT_READY = 'R'.code.toByte()
+        private const val OUT_SIZE = 'Z'.code.toByte()
 
         @Volatile private var running: AppCastService? = null
 
@@ -67,12 +81,13 @@ class AppCastService : Service() {
     }
 
     private lateinit var session: AppCast.Session
-    @Volatile private var helper: CastHelper? = null
+    private var helper: Process? = null
+    private var helperOut: DataOutputStream? = null
     private var server: ServerSocket? = null
     @Volatile private var stream: ScreenStream? = null
     @Volatile private var finished = false
     /** Video for the viewer: drops behind-time frames so the picture stays live. */
-    private var outbox = StreamOutbox { sendHelper(CastHelper.IN_KEYFRAME, ByteArray(0)) }
+    private var outbox = StreamOutbox { sendHelper(IN_KEYFRAME, ByteArray(0)) }
     /** Holding [Privileged.holdLowLatencyWifi]. */
     @Volatile private var lowLatency = false
 
@@ -109,8 +124,9 @@ class AppCastService : Service() {
         stream = null
         codecConfig = null
         helper = null
+        helperOut = null
         server = null
-        outbox = StreamOutbox { sendHelper(CastHelper.IN_KEYFRAME, ByteArray(0)) }
+        outbox = StreamOutbox { sendHelper(IN_KEYFRAME, ByteArray(0)) }
         lowLatency = false
         startForeground(NOTIFICATION_ID, notification(), ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE)
         running = this
@@ -140,44 +156,58 @@ class AppCastService : Service() {
         fun even16(v: Int) = max(16, (v / 16) * 16)
         val w = even16(wq)
         val h = even16((wq * (long.toFloat() / short)).roundToInt())
-        // A second screen starts out landscape, like a monitor; the viewer then fits it to its window.
-        if (desktop) return Triple(h, w, desktopDpi(w, m.densityDpi))
         return Triple(w, h, m.densityDpi)
     }
-
-    /** This cast is a second screen (a whole desktop) rather than one app. */
-    private val desktop get() = session.pkg == CastServer.DESKTOP
 
     private fun run() {
         try {
             val (w, h, dpi) = pickSize()
             width = w; height = h
-            val s = session
-            val h0 = CastHelper.start(this, w, h, dpi, s.pkg, TAG) {
+            val apk = applicationInfo.sourceDir
+            // "-": talk over the helper's stdin/stdout. A socket of our own would need the helper to
+            // connect to it, which SELinux allows root but refuses the ADB shell (Shizuku).
+            val cmd = "CLASSPATH=$apk app_process / com.deangelis.notificationsync.CastServer $w $h $dpi ${session.pkg} -"
+            Log.i(TAG, "launching helper: $w x $h")
+            val p = Privileged.process(this, cmd) ?: throw IllegalStateException("no root or Shizuku")
+            helper = p
+            // Helper's stderr carries its log; drain it so it never blocks and surface failures.
+            // Reading stops with an exception when the helper is shut down; that's expected, not a crash.
+            Thread {
+                runCatching { p.errorStream.bufferedReader().forEachLine { Log.i(TAG, "helper| $it") } }
+            }.apply { isDaemon = true }.start()
+            Thread {
+                val code = runCatching { p.waitFor() }.getOrDefault(-1)
                 // Only this cast's own helper dying unexpectedly ends it, never an old one being cleaned up.
-                if (!finished && session.id == s.id) {
-                    AppCast.failed(s, "couldn't start the app", tellPeer = true)
+                if (!finished && helper === p) {
+                    Log.w(TAG, "helper exited ($code)")
+                    AppCast.failed(session, "couldn't start the app", tellPeer = true)
                     finish(tellPeer = false)
                 }
-            }
-            helper = h0
-            if (finished) return h0.quit()
-            if (desktop) Desktop.attach(this, h0.displayId) { sendHelper(CastHelper.IN_ACTION, it.toByteArray()) }
+            }.apply { isDaemon = true }.start()
+
+            val hin = DataInputStream(p.inputStream.buffered(64 * 1024))
+            helperOut = DataOutputStream(p.outputStream.buffered(64 * 1024))
+            // First frame must be READY with the display id; a helper that hangs instead is given up on.
+            var ready: Pair<Byte, ByteArray>? = null
+            Thread {
+                Thread.sleep(HELPER_READY_MS)
+                if (ready == null && helper === p) p.destroy()
+            }.apply { isDaemon = true }.start()
+            ready = readHelperFrame(hin) ?: throw IllegalStateException("helper didn't start")
+            if (ready.first != OUT_READY) throw IllegalStateException("unexpected first frame")
+            Log.i(TAG, "helper ready, display ${String(ready.second)}")
 
             listen()
             // Helper video → peer, through the outbox so a slow link never holds up the helper.
             while (!finished) {
-                val f = h0.read() ?: break
+                val f = readHelperFrame(hin) ?: break
                 when (f.first) {
-                    CastHelper.OUT_WINDOWS -> Desktop.onWindows(String(f.second))
-                    CastHelper.OUT_HOME -> Desktop.onHome()
-                    CastHelper.OUT_SYSTEM_DESKTOP -> Desktop.onSystemDesktop(f.second.firstOrNull() == 1.toByte())
-                    CastHelper.OUT_VIDEO -> {
+                    OUT_VIDEO -> {
                         val flags = if (f.second.isNotEmpty()) f.second[0].toInt() else 0
                         if (flags and 1 != 0) codecConfig = f.second // SPS/PPS
                         if (stream != null) outbox.video(flags, f.second)
                     }
-                    CastHelper.OUT_SIZE -> {
+                    OUT_SIZE -> {
                         // The display now matches the viewer's window: the viewer restarts its decoder.
                         val b = ByteBuffer.wrap(f.second)
                         width = b.int; height = b.int
@@ -192,6 +222,15 @@ class AppCastService : Service() {
         }
         finish(tellPeer = false)
     }
+
+    /** One framed message from the helper: [int32 len][type][body]. */
+    private fun readHelperFrame(input: DataInputStream): Pair<Byte, ByteArray>? = runCatching {
+        val len = input.readInt()
+        if (len <= 0 || len > 8 * 1024 * 1024) return null
+        val type = input.readByte()
+        val body = ByteArray(len - 1); input.readFully(body)
+        type to body
+    }.getOrNull()
 
     // ------------------------------------------------------------------ peer (viewer) side
 
@@ -222,7 +261,7 @@ class AppCastService : Service() {
             // A viewer joining mid-stream needs the stream headers and a fresh key frame.
             codecConfig?.let { outbox.video(1, it) }
             stream = s
-            sendHelper(CastHelper.IN_KEYFRAME, ByteArray(0))
+            sendHelper(IN_KEYFRAME, ByteArray(0))
             if (!finished) { lowLatency = true; Privileged.holdLowLatencyWifi(this) }
             Thread({
                 try {
@@ -247,19 +286,19 @@ class AppCastService : Service() {
                         val action = b.get()
                         val x = (b.float.coerceIn(0f, 1f) * (width - 1)).roundToInt()
                         val y = (b.float.coerceIn(0f, 1f) * (height - 1)).roundToInt()
-                        sendHelper(CastHelper.IN_TOUCH, ByteBuffer.allocate(9).put(action).putInt(x).putInt(y).array())
+                        sendHelper(IN_TOUCH, ByteBuffer.allocate(9).put(action).putInt(x).putInt(y).array())
                     }
-                    ScreenStream.KEY -> sendHelper(CastHelper.IN_KEY, byteArrayOf(f.body[0]))
-                    ScreenStream.KEYCODE -> sendHelper(CastHelper.IN_KEYCODE, f.body)
+                    ScreenStream.KEY -> sendHelper(IN_KEY, byteArrayOf(f.body[0]))
+                    ScreenStream.KEYCODE -> sendHelper(IN_KEYCODE, f.body)
                     ScreenStream.RESIZE -> {
                         val b = ByteBuffer.wrap(f.body)
                         val (w, h, dpi) = fitToWindow(b.int, b.int, b.int) ?: continue
-                        sendHelper(CastHelper.IN_RESIZE, ByteBuffer.allocate(12).putInt(w).putInt(h).putInt(dpi).array())
+                        sendHelper(IN_RESIZE, ByteBuffer.allocate(12).putInt(w).putInt(h).putInt(dpi).array())
                     }
                     ScreenStream.END -> break
                     ScreenStream.HELLO -> { // the viewer restarted its decoder: headers and a key frame again
                         codecConfig?.let { outbox.video(1, it) }
-                        sendHelper(CastHelper.IN_KEYFRAME, ByteArray(0))
+                        sendHelper(IN_KEYFRAME, ByteArray(0))
                     }
                 }
             }
@@ -284,20 +323,16 @@ class AppCastService : Service() {
         val target = when (SyncPrefs.mirrorQuality(this)) { 0 -> 720; 1 -> 1080; else -> 1440 }
         val scale = min(1f, target.toFloat() / short)
         fun even16(v: Float) = max(16, (v.roundToInt() / 16) * 16)
-        val d = max(80, (dpi * scale).roundToInt())
-        val width = even16(w * scale)
-        val height = even16(h * scale)
-        return Triple(width, height, if (desktop) desktopDpi(min(width, height), d) else d)
+        return Triple(even16(w * scale), even16(h * scale), max(80, (dpi * scale).roundToInt()))
     }
 
-    /**
-     * A second screen at least 600 dp across its short side: One UI starts Samsung DeX's desktop on
-     * displays that large (smaller ones get our own taskbar instead).
-     */
-    private fun desktopDpi(shortSide: Int, dpi: Int) = max(80, min(dpi, shortSide * 160 / 600))
-
     private fun sendHelper(type: Byte, body: ByteArray) {
-        helper?.send(type, body)
+        val out = helperOut ?: return
+        synchronized(out) {
+            runCatching {
+                out.writeInt(body.size + 1); out.writeByte(type.toInt()); out.write(body); out.flush()
+            }
+        }
     }
 
     // ------------------------------------------------------------------ teardown
@@ -306,10 +341,12 @@ class AppCastService : Service() {
         synchronized(this) { if (finished) return; finished = true }
         Log.i(TAG, "cast ended")
         if (lowLatency) { lowLatency = false; Privileged.releaseLowLatencyWifi(this) }
-        if (desktop) Desktop.detach()
-        helper?.quit()
+        runCatching { sendHelper(IN_QUIT, ByteArray(0)) }
         stream?.let { s -> Thread { runCatching { s.write(ScreenStream.END, ByteArray(0)) }; s.close() }.start() }
         runCatching { server?.close() }
+        runCatching { helperOut?.close() }
+        // Give the helper a moment to clean up its display/app, then make sure it's gone.
+        helper?.let { p -> Thread { Thread.sleep(800); p.destroy() }.apply { isDaemon = true }.start() }
         val next = pending
         pending = null
         AppCast.castingEnded(session, tellPeer, switching = next != null && next.peer == session.peer)
@@ -340,7 +377,7 @@ class AppCastService : Service() {
         val open = PendingIntent.getActivity(this, 0, Intent(this, MainActivity::class.java), PendingIntent.FLAG_IMMUTABLE)
         return Notification.Builder(this, CHANNEL)
             .setSmallIcon(R.drawable.ic_app_casting)
-            .setContentTitle(if (desktop) "Second screen" else "Casting ${session.appLabel}")
+            .setContentTitle("Casting ${session.appLabel}")
             .setContentText("Running on ${session.peerName}")
             .setOngoing(true)
             .setContentIntent(open)

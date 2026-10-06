@@ -54,7 +54,9 @@ class ReceiverActivity : ComponentActivity() {
                 if (s != null) {
                     AndroidView(
                         factory = { SurfaceView(it).apply { holder.addCallback(callback); setOnTouchListener { v, e -> onTouch(v, e); true } } },
-                        modifier = Modifier.aspectRatio(s.width.toFloat() / s.height),
+                        // Fit keeps the picture's shape; fill stretches a picture of another shape to the edges.
+                        modifier = if (SyncPrefs.receiverFill(this@ReceiverActivity)) Modifier.fillMaxSize()
+                        else Modifier.aspectRatio(s.width.toFloat() / s.height),
                     )
                 }
             }

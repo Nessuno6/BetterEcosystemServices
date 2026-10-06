@@ -31,16 +31,12 @@ import java.nio.ByteBuffer
  * the viewer's touches and keys there. It talks to the app over its stdin/stdout; the app relays the
  * encrypted video to the other device and sends back input.
  *
- * Args: <width> <height> <dpi> <package | "@desktop"> <socketName | "-" for stdin/stdout>.
- * "@desktop" makes a second screen: a whole desktop with the system's decorations (wallpaper, keyboard)
- * where any app opens in its own window, instead of one app.
+ * Args: <width> <height> <dpi> <package> <socketName | "-" for stdin/stdout>.
  * Wire (both directions, length-prefixed with a 1-byte type):
- *   out (here → app): V = [flags:1][pts:8][h264],  R = ready [displayId text],  Z = new size [w:4][h:4],
- *                     W = the desktop's windows [JSON array],  H = Home was pressed on the desktop,
- *                     D = the system's own desktop (Samsung DeX) is on the display [1] or not [0]
+ *   out (here → app): V = [flags:1][pts:8][h264],  R = ready [displayId text],  Z = new size [w:4][h:4]
  *   in  (app → here): T = touch [action:1][x:4][y:4] (display px),  K = nav key [code:1],
  *                     C = key event [action:1][keyCode:4][meta:4],  S = resize [w:4][h:4][dpi:4],
- *                     A = desktop window action [JSON],  I = key frame please,  Q = quit
+ *                     I = key frame please,  Q = quit
  */
 object CastServer {
     private const val TYPE_VIDEO = 'V'.code.toByte()
@@ -52,22 +48,14 @@ object CastServer {
     private const val TYPE_RESIZE = 'S'.code.toByte()
     private const val TYPE_QUIT = 'Q'.code.toByte()
     private const val TYPE_KEYFRAME = 'I'.code.toByte()
-    private const val TYPE_WINDOWS = 'W'.code.toByte()
-    private const val TYPE_HOME = 'H'.code.toByte()
-    private const val TYPE_SYSTEM_DESKTOP = 'D'.code.toByte()
-    private const val TYPE_ACTION = 'A'.code.toByte()
 
     // DisplayManager flags, including hidden ones, for an independent, controllable new display.
     private const val FLAG_PUBLIC = 1 shl 0
     private const val FLAG_TRUSTED = 1 shl 10
     private const val FLAG_ALWAYS_UNLOCKED = 1 shl 12
-    private const val FLAG_SHOULD_SHOW_SYSTEM_DECORATIONS = 1 shl 9
 
     /** WindowManager.DISPLAY_IME_POLICY_LOCAL: the keyboard shows on the display itself. */
     private const val IME_POLICY_LOCAL = 0
-
-    /** Package argument for a second screen: a whole desktop instead of one app. */
-    const val DESKTOP = "@desktop"
 
     @Volatile private var running = true
     /** The encoder currently feeding the display; replaced when the viewer's window changes size. */
@@ -80,7 +68,6 @@ object CastServer {
     private var width = 0
     private var height = 0
     private var dpi = 0
-    private val desktop get() = pkg == DESKTOP
 
     @JvmStatic
     fun main(args: Array<String>) {
@@ -114,14 +101,12 @@ object CastServer {
 
         launchApp(displayId)
         startPump(codec)
-        if (desktop) Thread(::watchWindows, "cast-windows").apply { isDaemon = true }.start()
-        if (desktop) Thread(::watchSystemDesktop, "cast-dex").apply { isDaemon = true }.start()
 
         // Socket input → input injection, until the app quits or disconnects.
         try {
             while (running) {
                 val len = input.readInt()
-                if (len <= 0 || len > 4096) { skip(input, len); continue }
+                if (len <= 0 || len > 64) { skip(input, len); continue }
                 val type = input.readByte()
                 val body = ByteArray(len - 1); input.readFully(body)
                 when (type) {
@@ -130,8 +115,6 @@ object CastServer {
                     TYPE_KEYCODE -> onKeyCode(body)
                     TYPE_RESIZE -> onResize(body)
                     TYPE_KEYFRAME -> requestKeyFrame()
-                    // Off this thread: window actions run commands, and touches mustn't wait for them.
-                    TYPE_ACTION -> Thread { runCatching { onAction(String(body)) }.onFailure { log("action: $it") } }.start()
                     TYPE_QUIT -> break
                 }
             }
@@ -140,7 +123,7 @@ object CastServer {
             running = false
             encoder?.let { runCatching { it.stop() }; runCatching { it.release() } }
             runCatching { display.release() }
-            if (!desktop) runCatching { exec("am force-stop $pkg") }
+            runCatching { exec("am force-stop $pkg") }
             runCatching { socket?.close() }
             runCatching { out.close() }
             log("stopped")
@@ -154,8 +137,7 @@ object CastServer {
             setInteger(MediaFormat.KEY_COLOR_FORMAT, MediaCodecInfo.CodecCapabilities.COLOR_FormatSurface)
             setInteger(MediaFormat.KEY_BIT_RATE, bitrate)
             setInteger(MediaFormat.KEY_FRAME_RATE, 60)
-            // A desktop also streams to Chromecast, whose stream is cut into one-second pieces at key frames.
-            setInteger(MediaFormat.KEY_I_FRAME_INTERVAL, if (desktop) 1 else 2)
+            setInteger(MediaFormat.KEY_I_FRAME_INTERVAL, 2)
             setLong(MediaFormat.KEY_REPEAT_PREVIOUS_FRAME_AFTER, 100_000)
             setInteger(MediaFormat.KEY_MAX_B_FRAMES, 0)
             // Encode each frame as soon as it's drawn rather than batching for efficiency.
@@ -182,9 +164,7 @@ object CastServer {
      * the TRUSTED flag. All reflection, since these classes aren't in the SDK.
      */
     private fun createTrustedDisplay(w: Int, h: Int, dpi: Int, surface: Surface): VirtualDisplay {
-        var flags = FLAG_PUBLIC or FLAG_TRUSTED or FLAG_ALWAYS_UNLOCKED
-        // A desktop gets the system's decorations: its wallpaper, and the keyboard opens on it.
-        if (desktop) flags = flags or FLAG_SHOULD_SHOW_SYSTEM_DECORATIONS
+        val flags = FLAG_PUBLIC or FLAG_TRUSTED or FLAG_ALWAYS_UNLOCKED
 
         val builderClass = Class.forName("android.hardware.display.VirtualDisplayConfig\$Builder")
         val builder = builderClass
@@ -216,8 +196,6 @@ object CastServer {
     }
 
     private fun launchApp(displayId: Int) {
-        // A desktop gets the launcher's secondary home (its wallpaper) from the system by itself.
-        if (desktop) return
         val component = exec("cmd package resolve-activity --brief -c android.intent.category.LAUNCHER $pkg")
             .lineSequence().lastOrNull { it.contains('/') }?.trim()
         val target = component ?: pkg
@@ -349,13 +327,8 @@ object CastServer {
     }
 
     private fun onKey(body: ByteArray) {
-        // Home on the cast display would hide the app; bring it back instead. On a desktop it opens
-        // the app's own launcher (the system's home there is just the wallpaper).
-        // With DeX on the display, Home and Recents are its own.
-        if (body[0].toInt() == 1 && !systemDesktop) return if (desktop) send(TYPE_HOME, ByteArray(0)) else launchApp(displayId)
-        // A desktop's Recents goes to the next window; the system has no recents screen there.
-        if (body[0].toInt() == 2 && desktop && !systemDesktop) return focusNext()
-        if (body[0].toInt() == 1) { if (!pressKey(KeyEvent.KEYCODE_HOME, 0)) exec("input -d $displayId keyevent ${KeyEvent.KEYCODE_HOME}"); return }
+        // Home on the cast display would hide the app; bring it back instead.
+        if (body[0].toInt() == 1) return launchApp(displayId)
         val code = if (body[0].toInt() == 2) KeyEvent.KEYCODE_APP_SWITCH else KeyEvent.KEYCODE_BACK
         if (!pressKey(code, 0)) exec("input -d $displayId keyevent $code")
     }
@@ -376,163 +349,6 @@ object CastServer {
 
     private fun keyEvent(down: Long, at: Long, action: Int, code: Int, meta: Int) =
         KeyEvent(down, at, action, code, 0, meta, KeyCharacterMap.VIRTUAL_KEYBOARD, 0, 0, InputDevice.SOURCE_KEYBOARD)
-
-    // ------------------------------------------------------------------ desktop windows
-
-    private class Window(val root: Int, val task: Int, val pkg: String, val component: String, val bounds: IntArray, val visible: Boolean)
-
-    /** Packages that own the system's home on secondary screens: their wallpaper task isn't a window. */
-    private val homePackages: Set<String> by lazy {
-        exec("cmd package query-activities --brief -a android.intent.action.MAIN -c android.intent.category.SECONDARY_HOME")
-            .lineSequence().filter { it.contains('/') }.map { it.trim().substringBefore('/') }.toSet()
-    }
-
-    @Volatile private var windows: List<Window> = emptyList()
-
-    private val rootLine = Regex("""^RootTask id=(\d+) .*displayId=(\d+)""")
-    private val taskLine = Regex("""^\s+taskId=(\d+): ([^/\s]+)/(\S+) bounds=\[(-?\d+),(-?\d+)]\[(-?\d+),(-?\d+)].*visible=(true|false)""")
-
-    /** Every task on every display, top first, keyed by display id. */
-    private fun listTasks(): Map<Int, List<Window>> {
-        val byDisplay = LinkedHashMap<Int, MutableList<Window>>()
-        var root = -1
-        var display = -1
-        for (line in exec("am stack list").lineSequence()) {
-            val r = rootLine.find(line)
-            if (r != null) { root = r.groupValues[1].toInt(); display = r.groupValues[2].toInt(); continue }
-            val g = taskLine.find(line)?.groupValues ?: continue
-            val cls = if (g[3].startsWith(".")) g[2] + g[3] else g[3]
-            byDisplay.getOrPut(display) { mutableListOf() } += Window(
-                root, g[1].toInt(), g[2], "${g[2]}/$cls",
-                intArrayOf(g[4].toInt(), g[5].toInt(), g[6].toInt(), g[7].toInt()), g[8] == "true",
-            )
-        }
-        return byDisplay
-    }
-
-    /** Tells the app which windows are open on the desktop, top first, whenever that changes. */
-    private fun watchWindows() {
-        var last = ""
-        while (running) {
-            // DeX manages windows itself when it's on the display.
-            if (systemDesktop) { Thread.sleep(700); continue }
-            runCatching {
-                windows = listTasks()[displayId].orEmpty().filter { it.pkg !in homePackages }
-                val json = org.json.JSONArray()
-                for (w in windows) {
-                    json.put(org.json.JSONObject().put("task", w.task).put("root", w.root).put("pkg", w.pkg)
-                        .put("l", w.bounds[0]).put("t", w.bounds[1]).put("r", w.bounds[2]).put("b", w.bounds[3])
-                        .put("visible", w.visible))
-                }
-                val text = json.toString()
-                if (text != last) { last = text; send(TYPE_WINDOWS, text.toByteArray()) }
-            }.onFailure { log("windows: $it") }
-            Thread.sleep(700)
-        }
-    }
-
-    /**
-     * A desktop action from the app's taskbar: {op: open|focus|close|phone|bounds, pkg, task, root, l, t, r, b}
-     * ("phone" moves the window back to this device's own screen).
-     * One UI draws no title bars on this display, so opening, sizing and closing windows goes through here.
-     */
-    private fun onAction(text: String) {
-        val j = org.json.JSONObject(text)
-        when (j.optString("op")) {
-            "open" -> openOnDesktop(j.getString("pkg"))
-            "focus" -> focusTask(j.getInt("task"), windows.firstOrNull { it.task == j.getInt("task") }?.component)
-            "close" -> exec("am stack remove ${j.getInt("root")}")
-            "phone" -> exec("am display move-stack ${j.getInt("root")} 0")
-            "bounds" -> exec("am task resize ${j.getInt("task")} ${j.getInt("l")} ${j.getInt("t")} ${j.getInt("r")} ${j.getInt("b")}")
-        }
-    }
-
-    /** Opens [app] in a window on the desktop; if it's open already, it comes to the front. */
-    private fun openOnDesktop(app: String) {
-        windows.firstOrNull { it.pkg == app }?.let { return focusTask(it.task, it.component) }
-        // Open on this device's own screen: move it over rather than start a second copy.
-        val elsewhere = listTasks().filterKeys { it != displayId }.values.flatten().firstOrNull { it.pkg == app }
-        if (elsewhere != null) return moveHere(elsewhere)
-        val component = exec("cmd package resolve-activity --brief -c android.intent.category.LAUNCHER $app")
-            .lineSequence().lastOrNull { it.contains('/') }?.trim() ?: return
-        exec("am start --display $displayId --windowingMode 5 -f 0x10000000 -n $component")
-        // Some apps (many games) say they can't run on a second screen, and Android opens them on
-        // this device's own screen instead. Try moving them over; if Android won't, they stay there.
-        Thread.sleep(1500)
-        val tasks = listTasks()
-        if (tasks[displayId].orEmpty().none { it.pkg == app }) {
-            tasks.filterKeys { it != displayId }.values.flatten().firstOrNull { it.pkg == app }?.let { moveHere(it) }
-        }
-    }
-
-    /** Moves a task from another display onto the desktop, as a window. */
-    private fun moveHere(w: Window) {
-        exec("am display move-stack ${w.root} $displayId")
-        makeWindow(w.task)
-        focusTask(w.task, w.component)
-    }
-
-    /**
-     * A task moved over from a phone screen arrives full screen: make it a window, centred, about
-     * two thirds of the desktop. IActivityTaskManager.setTaskWindowingMode is hidden; resizing alone
-     * also makes a window where the system allows it.
-     */
-    private fun makeWindow(task: Int) {
-        runCatching {
-            val binder = Class.forName("android.os.ServiceManager")
-                .getMethod("getService", String::class.java).invoke(null, "activity_task") as IBinder
-            val atm = Class.forName("android.app.IActivityTaskManager\$Stub")
-                .getMethod("asInterface", IBinder::class.java).invoke(null, binder)
-            atm.javaClass.getMethod("setTaskWindowingMode", Int::class.java, Int::class.java, Boolean::class.java)
-                .invoke(atm, task, 5, true)
-        }.onFailure { log("window mode: $it") }
-        val w = width * 2 / 3
-        val h = height * 2 / 3
-        val l = (width - w) / 2
-        val t = (height - h) / 3
-        exec("am task resize $task $l $t ${l + w} ${t + h}")
-    }
-
-    /** IActivityTaskManager.setFocusedTask; failing that, starting the app again brings it forward. */
-    private fun focusTask(task: Int, component: String?) {
-        val ok = runCatching {
-            val binder = Class.forName("android.os.ServiceManager")
-                .getMethod("getService", String::class.java).invoke(null, "activity_task") as IBinder
-            val atm = Class.forName("android.app.IActivityTaskManager\$Stub")
-                .getMethod("asInterface", IBinder::class.java).invoke(null, binder)
-            atm.javaClass.getMethod("setFocusedTask", Int::class.java).invoke(atm, task)
-        }.onFailure { log("focus: $it") }.isSuccess
-        if (!ok && component != null) exec("am start --display $displayId -f 0x10000000 -n $component")
-    }
-
-    /** Brings the bottom-most window to the front, so pressing it again cycles through them. */
-    private fun focusNext() {
-        if (windows.size < 2) return
-        val w = windows.last()
-        focusTask(w.task, w.component)
-    }
-
-    /** Samsung DeX runs its own desktop (taskbar, window title bars) on a large enough display. */
-    @Volatile private var systemDesktop = false
-
-    /** Watches for DeX's taskbar on the display and tells the app, which then hides its own. */
-    private fun watchSystemDesktop() {
-        var last: Boolean? = null
-        while (running) {
-            runCatching {
-                val present = exec("dumpsys window windows").split("\n  Window #").any { w ->
-                    w.contains("mDisplayId=$displayId ") && w.substringBefore('\n').contains("DexTaskbar")
-                }
-                systemDesktop = present
-                if (present != last) {
-                    last = present
-                    log("system desktop ${if (present) "on" else "off"}")
-                    send(TYPE_SYSTEM_DESKTOP, byteArrayOf(if (present) 1 else 0))
-                }
-            }
-            Thread.sleep(3000)
-        }
-    }
 
     // ------------------------------------------------------------------ util
 
