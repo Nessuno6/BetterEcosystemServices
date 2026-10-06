@@ -132,7 +132,16 @@ object WfdSinkTool {
     }
 
     /** Addresses handed out on our group, from the neighbour table (we're root). */
-    private fun clientIps(iface: String?): List<String> = runCatching {
+    private fun clientIps(iface: String?): List<String> = neighbours(iface).ifEmpty { arp(iface) }
+
+    private fun neighbours(iface: String?): List<String> = runCatching {
+        if (iface == null) return emptyList()
+        val p = Runtime.getRuntime().exec(arrayOf("ip", "-4", "neigh", "show", "dev", iface))
+        p.inputStream.bufferedReader().readLines().map { it.trim().split(' ') }
+            .filter { it.size >= 3 && "FAILED" !in it && "INCOMPLETE" !in it }.map { it[0] }
+    }.getOrDefault(emptyList())
+
+    private fun arp(iface: String?): List<String> = runCatching {
         java.io.File("/proc/net/arp").readLines().drop(1).map { it.trim().split(Regex("""\s+""")) }
             .filter { it.size >= 6 && it[5] == iface && it[2] != "0x0" }.map { it[0] }
     }.getOrDefault(emptyList())

@@ -6,6 +6,14 @@ object Changelog {
 
     val releases = listOf(
         Release(
+            "3.9.2",
+            listOf(
+                "Second screen works with Samsung Wireless DeX and Smart View from a Galaxy phone: DeX runs full screen on this device at 1080p, and touching it controls DeX",
+                "Fixed: a phone connecting to this device (rather than a PC) was never answered, because this device couldn't tell which address the phone had",
+                "While the Second screen page is open, your other devices also pause their Wi-Fi Direct link, so DeX no longer asks you to turn Wi-Fi Direct off",
+            ),
+        ),
+        Release(
             "3.9.1",
             listOf(
                 "Second screen only accepts connections while its page is open: no switch to remember, and your PC can't find this device the rest of the time. A connection that's already going carries on after you leave the page",

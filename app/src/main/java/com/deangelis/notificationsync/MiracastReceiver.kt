@@ -132,8 +132,10 @@ class ReceiverService : Service() {
 
     private fun run() {
         if (!Privileged.enabled(this)) return fail("Needs root or Shizuku")
-        // A device is in one Wi-Fi Direct group at a time: our own links between devices step aside.
+        // A device is in one Wi-Fi Direct group at a time: our own links between devices step aside,
+        // on the other devices too (a phone hosting one couldn't start DeX here without asking).
         WifiDirect.lend(true)
+        holdPeers(true)
         name = SyncPrefs.deviceName(this)
         val cmd = "CLASSPATH=${applicationInfo.sourceDir} app_process / com.deangelis.notificationsync.WfdSinkTool '${name.replace("'", "")}'"
         val p = Privileged.process(this, cmd) ?: return fail("Needs root or Shizuku")
@@ -162,11 +164,50 @@ class ReceiverService : Service() {
                     !j.optBoolean("groupOwner") -> j.optString("ownerAddress")
                     else -> j.optJSONArray("clientIps")?.optString(0)
                 }
-                if (source.isNullOrEmpty()) { Log.i(TAG, "connected, waiting for the source's address"); return }
-                startSession(source)
+                if (!source.isNullOrEmpty()) return startSession(source)
+                // We host the group (a phone usually joins): find which address it was given.
+                findSource(j.optString("ownerAddress"))
             }
             "disconnected" -> session?.let { endSession("The source disconnected") }
         }
+    }
+
+    private fun holdPeers(on: Boolean) {
+        for (p in SyncEngine.peers.value.values.filter { it.active }) {
+            SyncEngine.sendTo(p.id, JSONObject().put("t", "p2pHold").put("on", on))
+        }
+    }
+
+    @Volatile private var searching = false
+
+    /**
+     * We host the group, so the source got an address from us that the neighbour table may not list
+     * yet. A tiny UDP packet to every address on the group's network makes the kernel look each one
+     * up; the helper then sees the source in the table and reports it. (Probing the source's control
+     * port instead would look to it like a display that connected and left.)
+     */
+    private fun findSource(ownAddress: String) {
+        if (searching || session != null || ownAddress.isEmpty()) return
+        searching = true
+        Thread({
+            try {
+                val prefix = ownAddress.substringBeforeLast('.') + "."
+                DatagramSocket().use { sock ->
+                    repeat(3) {
+                        if (session != null || finished) return@Thread
+                        for (i in 2..254) {
+                            val ip = "$prefix$i"
+                            if (ip != ownAddress) runCatching { sock.send(DatagramPacket(ByteArray(1), 1, InetAddress.getByName(ip), 9)) }
+                        }
+                        Thread.sleep(2000)
+                    }
+                }
+            } catch (e: Exception) {
+                Log.w(TAG, "looking for the source", e)
+            } finally {
+                searching = false
+            }
+        }, "miracast-find").start()
     }
 
     private fun waiting() {
@@ -227,6 +268,7 @@ class ReceiverService : Service() {
         runCatching { helperIn?.write("quit\n".toByteArray()); helperIn?.flush(); helperIn?.close() }
         helper?.let { p -> Thread { runCatching { Thread.sleep(1000) }; p.destroy() }.apply { isDaemon = true }.start() }
         WifiDirect.lend(false)
+        holdPeers(false)
         MiracastReceiver._state.value = MiracastReceiver.State.Off
         running = null
         stopForeground(STOP_FOREGROUND_REMOVE)
@@ -477,6 +519,9 @@ class RtspSink(
         "wfd_3d_video_formats" -> "none"
         "wfd_connector_type" -> "07"
         "wfd_idr_request_capability" -> "1"
+        // Samsung DeX asks a display these before starting a desktop on it ("yes" is what it checks for).
+        "wfd_sec_dex_support", "wfd_sec_dex_mouse_support" -> "yes"
+        "wfd_sec_tv_ble_mac" -> ""
         "intel_friendly_name" -> name
         "intel_sink_manufacturer_name" -> "Better Ecosystem Services"
         "intel_sink_model_name" -> android.os.Build.MODEL

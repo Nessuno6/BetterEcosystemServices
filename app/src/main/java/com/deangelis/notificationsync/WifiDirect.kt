@@ -194,6 +194,18 @@ object WifiDirect {
         refresh()
     }
 
+    private val releaseHold = Runnable { lend(false) }
+
+    /**
+     * Another of your devices asked for Wi-Fi Direct to be left free (its Miracast receiver is on).
+     * Expires on its own in case that device never says it's done.
+     */
+    fun hold(on: Boolean) {
+        main.removeCallbacks(releaseHold)
+        lend(on)
+        if (on) main.postDelayed(releaseHold, 3 * 60 * 60 * 1000L)
+    }
+
     /** The setting or the permission changed: re-check whether we can run. */
     fun refresh() = main.post {
         if (!::app.isInitialized || name == null) return@post

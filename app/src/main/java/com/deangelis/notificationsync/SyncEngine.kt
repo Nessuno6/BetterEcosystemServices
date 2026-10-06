@@ -808,6 +808,9 @@ object SyncEngine {
             "allow" -> onRemoteAllow(msg)
             "screenReq", "screenOffer", "screenDeny", "screenEnd" -> ScreenMirror.onMessage(app, senderId, name, msg)
             "castReq", "castOffer", "castDeny", "castEnd" -> AppCast.onMessage(app, senderId, name, msg)
+            // Another device is being a Miracast display: a phone's own Wi-Fi Direct group would make
+            // Samsung DeX and Smart View ask to turn Wi-Fi Direct off before they can reach it.
+            "p2pHold" -> WifiDirect.hold(msg.optBoolean("on"))
             // Another device couldn't reach us otherwise and is trying Wi-Fi Direct: try too.
             "direct" -> checkDirect(askedBy = senderId, streamHost = msg.optString("host").ifEmpty { null })
             "post" -> {
