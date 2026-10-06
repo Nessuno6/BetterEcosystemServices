@@ -263,12 +263,12 @@ private fun App(tick: Int) {
     val topLevel = isTab(screen)
     // Detail screens return to the tab (or screen) they were opened from.
     fun parentOf(s: String) = when (s) {
-        "notifications", "mirroring", "casting" -> "home"
+        "notifications", "mirroring", "casting", "second_screen" -> "home"
         "apps", "persistent", "history" -> "notifications"
-        "set_general", "set_notifications", "set_mirroring", "set_casting" -> "settings"
+        "set_general", "set_notifications", "set_mirroring", "set_casting", "set_second_screen" -> "settings"
         "devices", "networks" -> "set_general"
         "intro", "changelog" -> "about"
-        "dev_general", "dev_notifications", "dev_mirroring", "dev_casting" -> "developer"
+        "dev_general", "dev_notifications", "dev_mirroring", "dev_casting", "dev_second_screen" -> "developer"
         "notifaccess" -> "dev_notifications"
         "sharedfolder" -> "notifaccess"
         else -> "home"
@@ -372,8 +372,8 @@ private fun App(tick: Int) {
             "persistent" -> PersistentScreen(tick, onBack = ::back)
             "history" -> HistoryScreen(onBack = ::back)
             "mirroring" -> MirroringScreen(tick, onBack = ::back, onOpenSettings = { navigate("set_mirroring") })
-            "casting" -> CastingScreen(tick, onBack = ::back, onOpenSettings = { navigate("set_casting") }, onOpenSecondScreen = { navigate("second_screen") })
-            "second_screen" -> SecondScreenScreen(tick, onBack = ::back)
+            "casting" -> CastingScreen(tick, onBack = ::back, onOpenSettings = { navigate("set_casting") })
+            "second_screen" -> SecondScreenScreen(tick, onBack = ::back, onOpenSettings = { navigate("set_second_screen") })
 
             // Settings
             "settings" -> SettingsHomeScreen(
@@ -383,6 +383,7 @@ private fun App(tick: Int) {
                         Service.Notifications -> navigate("set_notifications")
                         Service.Mirroring -> navigate("set_mirroring")
                         Service.Casting -> navigate("set_casting")
+                        Service.SecondScreen -> navigate("set_second_screen")
                     }
                 },
             )
@@ -395,6 +396,7 @@ private fun App(tick: Int) {
             "set_notifications" -> NotificationSettingsScreen(tick, onBack = ::back)
             "set_mirroring" -> MirroringSettingsScreen(tick, onBack = ::back)
                 "set_casting" -> CastingSettingsScreen(onBack = ::back)
+            "set_second_screen" -> CastingSettingsScreen(onBack = ::back, title = Service.SecondScreen.title)
             "devices" -> DevicesScreen(onBack = ::back, onOpenPairing = { navigate("set_general") })
             "networks" -> TrustedNetworksScreen(tick, onBack = ::back)
 
@@ -418,6 +420,7 @@ private fun App(tick: Int) {
             "dev_notifications" -> DevNotificationsScreen(onBack = ::back, onOpenNotifAccess = { navigate("notifaccess") })
             "dev_mirroring" -> RootDevScreen(Service.Mirroring, onBack = ::back)
             "dev_casting" -> RootDevScreen(Service.Casting, onBack = ::back)
+            "dev_second_screen" -> RootDevScreen(Service.SecondScreen, onBack = ::back)
             "notifaccess" -> NotifAccessScreen(onBack = ::back, onOpenFolder = { navigate("sharedfolder") })
             "sharedfolder" -> SharedFolderScreen(onBack = ::back)
 

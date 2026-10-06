@@ -6,6 +6,12 @@ object Changelog {
 
     val releases = listOf(
         Release(
+            "3.7.1",
+            listOf(
+                "Second screen is now a service of its own on Home, with its own settings and developer options, instead of a page inside App casting",
+            ),
+        ),
+        Release(
             "3.7",
             listOf(
                 "New in App casting: Second screen. Like Samsung's Second Screen and DeX, this device gets a whole second desktop where any of its apps opens in a window, shown on a bigger screen while this device stays free",

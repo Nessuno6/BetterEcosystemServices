@@ -67,7 +67,7 @@ private fun myApps(ctx: Context): List<CastApp> {
 
 /** The App casting service page: pick a device, then one of your apps to run there (or one of its). */
 @Composable
-internal fun CastingScreen(tick: Int, onBack: () -> Unit, onOpenSettings: () -> Unit, onOpenSecondScreen: () -> Unit) {
+internal fun CastingScreen(tick: Int, onBack: () -> Unit, onOpenSettings: () -> Unit) {
     val ctx = LocalContext.current
     val c = OneUi.colors
     val status by SyncEngine.status.collectAsState()
@@ -76,7 +76,6 @@ internal fun CastingScreen(tick: Int, onBack: () -> Unit, onOpenSettings: () -> 
     val viewing by AppCast.viewing.collectAsState()
     val waiting by AppCast.waiting.collectAsState()
     val error by AppCast.error.collectAsState()
-    val secondScreen by SecondScreen.local.collectAsState()
     val rooted = remember(tick) { Privileged.enabled(ctx) }
 
     val devices = peers.values.filter { it.active }.sortedWith(
@@ -117,20 +116,6 @@ internal fun CastingScreen(tick: Int, onBack: () -> Unit, onOpenSettings: () -> 
         },
     ) {
         serviceIntro(Service.Casting)
-
-        item(key = "second-screen") {
-            val on = casting?.takeIf { SecondScreen.isDesktop(it) }?.peerName ?: secondScreen?.output?.name
-            OneUiGroup(Modifier.padding(top = 8.dp)) {
-                OneUiRow(
-                    "Second screen",
-                    summary = if (on != null) "On $on" else "A whole desktop on a TV, monitor or your tablet, with Miracast or Chromecast",
-                    summaryColor = if (on != null) c.primary else c.textSecondary,
-                    leading = { Icon(painterResource(R.drawable.ic_second_screen), null, tint = c.primary, modifier = Modifier.size(28.dp)) },
-                    onClick = onOpenSecondScreen,
-                    trailing = { Chevron() },
-                )
-            }
-        }
 
         if (casting != null || viewing != null || waiting != null || error != null) {
             sectionHeader("Now")
@@ -258,14 +243,14 @@ private fun CastAppRow(app: CastApp, enabled: Boolean, onClick: () -> Unit) {
     )
 }
 
-/** Settings → App casting: picture quality and Shizuku, both shared with mirroring. */
+/** Settings → App casting (or Second screen): picture quality and Shizuku, both shared with mirroring. */
 @Composable
-internal fun CastingSettingsScreen(onBack: () -> Unit) {
+internal fun CastingSettingsScreen(onBack: () -> Unit, title: String = "App casting") {
     val ctx = LocalContext.current
     val c = OneUi.colors
     var quality by remember { mutableIntStateOf(SyncPrefs.mirrorQuality(ctx)) }
     OneUiScreen(
-        title = "App casting",
+        title = title,
         navigationIcon = R.drawable.ic_back,
         onNavigate = onBack,
         subtitle = { Text("Settings", style = MaterialTheme.typography.bodyMedium, color = c.textSecondary) },

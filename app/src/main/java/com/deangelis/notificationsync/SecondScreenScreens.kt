@@ -30,9 +30,9 @@ import com.deangelis.notificationsync.ui.footnote
 import com.deangelis.notificationsync.ui.sectionHeader
 import com.deangelis.notificationsync.ui.theme.OneUi
 
-/** App casting → Second screen: pick where this device's second desktop is shown. */
+/** The Second screen service page: pick where this device's second desktop is shown. */
 @Composable
-internal fun SecondScreenScreen(tick: Int, onBack: () -> Unit) {
+internal fun SecondScreenScreen(tick: Int, onBack: () -> Unit, onOpenSettings: () -> Unit) {
     val ctx = LocalContext.current
     val c = OneUi.colors
     val peers by SyncEngine.peers.collectAsState()
@@ -71,19 +71,7 @@ internal fun SecondScreenScreen(tick: Int, onBack: () -> Unit) {
             )
         },
     ) {
-        item(key = "intro") {
-            OneUiGroup(Modifier.padding(top = 8.dp)) {
-                Row(Modifier.padding(24.dp), verticalAlignment = Alignment.Top) {
-                    Icon(painterResource(R.drawable.ic_second_screen), null, tint = c.primary, modifier = Modifier.size(28.dp))
-                    Spacer(Modifier.width(18.dp))
-                    Text(
-                        "A whole second desktop for this device, like Samsung's Second Screen and DeX: open any of " +
-                            "its apps in windows on a TV, a monitor or your tablet, while this device stays free to use.",
-                        style = MaterialTheme.typography.bodyMedium, color = c.text,
-                    )
-                }
-            }
-        }
+        serviceIntro(Service.SecondScreen)
 
         val err = error ?: castError?.takeIf { onDevice == null && local == null }
         if (busy || err != null) {
@@ -112,7 +100,7 @@ internal fun SecondScreenScreen(tick: Int, onBack: () -> Unit) {
         }
 
         if (!privileged) {
-            footnote("Second screen needs Shizuku (Settings → App casting) or root (Developer options) on this device.", key = "need")
+            footnote("Second screen needs Shizuku (Settings → Second screen) or root (Developer options) on this device.", key = "need")
         }
 
         sectionHeader("Your devices")
@@ -190,6 +178,11 @@ internal fun SecondScreenScreen(tick: Int, onBack: () -> Unit) {
                 "slow for typing. Control it from this device. Sound stays on this device.",
             key = "chromecast-note",
         )
+        item(key = "settings") {
+            OneUiGroup(Modifier.padding(top = 16.dp)) {
+                OneUiRow("Second screen settings", summary = "Picture quality, Shizuku", onClick = onOpenSettings, trailing = { Chevron() })
+            }
+        }
         footnote(
             "Apps open in windows. Use the taskbar along the bottom to open apps, switch between them, and to " +
                 "maximize, snap, close or send a window back to this device (long-press its icon). Home opens the apps list.",

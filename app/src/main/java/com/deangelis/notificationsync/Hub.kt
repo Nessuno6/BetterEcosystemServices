@@ -71,8 +71,14 @@ enum class Service(
     Casting(
         "casting", "App casting", R.drawable.ic_app_casting,
         "Send one of this device's apps to another device and use it there, on its own screen, " +
-            "while the rest of this device stays free. Or open a whole second desktop on a TV, monitor or your " +
-            "tablet. Needs root or Shizuku. Works in both directions.",
+            "while the rest of this device stays free. Needs root or Shizuku. Works in both directions.",
+        available = true,
+    ),
+    SecondScreen(
+        "second_screen", "Second screen", R.drawable.ic_second_screen,
+        "A whole second desktop for this device, like Samsung's Second Screen and DeX: open any of its apps " +
+            "in windows on a TV, a monitor or your tablet, over Miracast, Chromecast or Wi-Fi, while this " +
+            "device stays free to use. Needs root or Shizuku.",
         available = true,
     ),
 }
@@ -209,12 +215,16 @@ internal fun HomeScreen(tick: Int, onOpen: (Service) -> Unit, onOpenGeneral: () 
                             else -> "Ready" to c.primary
                         }
                         Service.Casting -> when {
-                            castCasting != null && SecondScreen.isDesktop(castCasting) -> "Second screen on ${castCasting!!.peerName}" to c.success
-                            secondScreen != null -> "Second screen on ${secondScreen!!.output.name}" to c.success
-                            castCasting != null -> "Casting ${castCasting!!.appLabel} to ${castCasting!!.peerName}" to c.success
+                            castCasting != null && !SecondScreen.isDesktop(castCasting) -> "Casting ${castCasting!!.appLabel} to ${castCasting!!.peerName}" to c.success
                             castViewing != null -> "Using ${castViewing!!.appLabel} from ${castViewing!!.peerName}" to c.success
                             !paired -> "Not paired" to c.textSecondary
                             !rooted -> "Needs Shizuku (Settings → App casting) or root" to c.textSecondary
+                            else -> "Ready" to c.primary
+                        }
+                        Service.SecondScreen -> when {
+                            castCasting != null && SecondScreen.isDesktop(castCasting) -> "On ${castCasting!!.peerName}" to c.success
+                            secondScreen != null -> secondScreen!!.status to (if (secondScreen!!.connected) c.success else c.warning)
+                            !rooted -> "Needs Shizuku (Settings → Second screen) or root" to c.textSecondary
                             else -> "Ready" to c.primary
                         }
                     }
@@ -294,6 +304,7 @@ internal fun SettingsHomeScreen(onOpenGeneral: () -> Unit, onOpen: (Service) -> 
                             Service.Notifications -> "Replies, media controls, sharing"
                             Service.Mirroring -> "Picture quality, sound, remote control, Shizuku"
                             Service.Casting -> "Picture quality, Shizuku"
+                            Service.SecondScreen -> "Picture quality, Shizuku"
                         },
                         enabled = s.available,
                         leading = { ServiceIcon(s.icon, enabled = s.available) },
