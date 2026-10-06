@@ -77,6 +77,8 @@ class CastViewerActivity : ScreenViewerActivity()
 open class ScreenViewerActivity : ComponentActivity() {
     companion object {
         private const val TAG = "ScreenViewer"
+        /** How long a stream waits for its Wi-Fi Direct link before using the Wi-Fi instead. */
+        private const val DIRECT_WAIT_MS = 20_000L
         @Volatile private var currentMirror: ScreenViewerActivity? = null
         @Volatile private var currentCast: ScreenViewerActivity? = null
 
@@ -526,6 +528,17 @@ open class ScreenViewerActivity : ComponentActivity() {
         // Ends the viewer only if this is still the current connection (not one replaced by a switch).
         fun end(message: String) = runOnUiThread { if (gen == generation) ended(message) }
         val crypto = SyncEngine.cryptoOrNull() ?: return end("Not paired")
+        // Streams always go over Wi-Fi Direct: both devices link for the session (see SyncEngine),
+        // so wait for it. Only if it can't come up here does the stream fall back to the Wi-Fi.
+        if (!SyncEngine.hasDirect(peer) && WifiDirect.canLink()) {
+            runOnUiThread { status.value = "Linking with $peerName over Wi-Fi Direct…" }
+            val until = System.currentTimeMillis() + DIRECT_WAIT_MS
+            while (!SyncEngine.hasDirect(peer) && WifiDirect.canLink() && System.currentTimeMillis() < until) {
+                if (closing || gen != generation) return
+                Thread.sleep(250)
+            }
+            if (!SyncEngine.hasDirect(peer)) Log.w(TAG, "no Wi-Fi Direct link with $peerName, streaming over Wi-Fi")
+        }
         val addresses = SyncEngine.localAddresses(peer)
         if (addresses.isEmpty()) return end("$peerName isn't on the same Wi-Fi or connected over Wi-Fi Direct")
         var socket: Socket? = null

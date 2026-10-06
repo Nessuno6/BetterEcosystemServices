@@ -8,6 +8,43 @@
   "client": [
     {
       "client_info": {
+        "mobilesdk_app_id": "1:320181755040:android:77b1654a80c94c95b1fdc5",
+        "android_client_info": {
+          "package_name": "com.deangelis.betterecosystemservices"
+        }
+      },
+      "oauth_client": [
+        {
+          "client_id": "320181755040-sfcthcl82akllopnrpeqo2giat9u0ffc.apps.googleusercontent.com",
+          "client_type": 1,
+          "android_info": {
+            "package_name": "com.deangelis.betterecosystemservices",
+            "certificate_hash": "3805788fc8e8ea33e97aefc4fae64eb7e45d6873"
+          }
+        },
+        {
+          "client_id": "320181755040-7tl1mt86nmjmjq7ub5q9usp7tpgsmi1l.apps.googleusercontent.com",
+          "client_type": 3
+        }
+      ],
+      "api_key": [
+        {
+          "current_key": "AIzaSyDelUhp-b8q0d513OMkSj_M61_R7m0vHrc"
+        }
+      ],
+      "services": {
+        "appinvite_service": {
+          "other_platform_oauth_client": [
+            {
+              "client_id": "320181755040-7tl1mt86nmjmjq7ub5q9usp7tpgsmi1l.apps.googleusercontent.com",
+              "client_type": 3
+            }
+          ]
+        }
+      }
+    },
+    {
+      "client_info": {
         "mobilesdk_app_id": "1:320181755040:android:7ccd9b6007bd5a43b1fdc5",
         "android_client_info": {
           "package_name": "com.deangelis.notificationsync"

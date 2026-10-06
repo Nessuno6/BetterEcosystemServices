@@ -2,6 +2,7 @@ package com.deangelis.notificationsync
 
 import android.content.Context
 import android.net.ConnectivityManager
+import android.net.LinkProperties
 import android.net.Network
 import android.net.NetworkCapabilities
 import android.net.wifi.WifiInfo
@@ -17,6 +18,9 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.drop
+import kotlinx.coroutines.flow.filter
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.coroutines.flow.StateFlow
@@ -160,6 +164,8 @@ object SyncEngine {
     fun localAddresses(id: String): List<InetAddress> =
         // Wi-Fi Direct first: when it's up it's a single hop between the devices, without the router.
         _status.value.links[id]?.let { listOfNotNull(it.direct, it.host) } ?: emptyList()
+    /** Linked with [id] over Wi-Fi Direct right now. */
+    fun hasDirect(id: String) = _status.value.links[id]?.direct != null
     private val myServiceName get() = "ns-${crypto!!.groupId}-${myId.take(8)}"
 
     @Synchronized
@@ -194,8 +200,10 @@ object SyncEngine {
             watchNetwork()
             // If we were sharing when the process stopped, show the ongoing notice again.
             refreshSharingNotice()
+            openFixedPort()
             WifiDirect.start(app, c, ::onDirectLinked)
             scheduleDirectCheck()
+            watchStreams()
             watchLocalReach()
         } catch (e: Exception) {
             Log.e(TAG, "start failed", e)
@@ -218,6 +226,10 @@ object SyncEngine {
         runCatching { server?.close() }
         server = null
         directCheck?.cancel(false)
+        streamsJob?.cancel()
+        streamsJob = null
+        directLinkJob?.cancel()
+        directLinkJob = null
         WifiDirect.stop()
         runCatching { directServer?.close() }
         directServer = null
@@ -438,13 +450,11 @@ object SyncEngine {
         val frame = c.seal(payload.toString().toByteArray())
         var delivered = false
         val viaRelay = mutableListOf<String>()
-        val directFirst = SyncPrefs.directAlways(app)
         val type = payload.optString("t")
         targets.forEach { id ->
             val link = links[id]
-            // Wi-Fi first (Wi-Fi Direct first when forced in developer options), then the other one.
-            val sent = link != null && if (directFirst) sendDirect(id, link, frame, type) || sendLan(id, link, frame, type)
-            else sendLan(id, link, frame, type) || sendDirect(id, link, frame, type)
+            // Wi-Fi first, then Wi-Fi Direct.
+            val sent = link != null && (sendLan(id, link, frame, type) || sendDirect(id, link, frame, type))
             if (sent) delivered = true else viaRelay += id
         }
         // Only devices that joined the relay room can get it there.
@@ -647,9 +657,9 @@ object SyncEngine {
     }
 
     /** First contact with a device found on this network: we don't know its id yet, only its address. */
-    private fun helloAt(host: InetAddress, port: Int) = sender.execute {
+    private fun helloAt(host: InetAddress, port: Int, reply: Boolean = false, on: java.util.concurrent.Executor = sender) = on.execute {
         val c = crypto ?: return@execute
-        val frame = c.seal(stamp(JSONObject().put("t", "hello").put("reply", false), to = null).toString().toByteArray())
+        val frame = c.seal(stamp(JSONObject().put("t", "hello").put("reply", reply), to = null).toString().toByteArray())
         runCatching { write(host, port, frame) }.onFailure { Log.w(TAG, "hello to $host failed", it) }
     }
 
@@ -760,7 +770,7 @@ object SyncEngine {
         if (from != null && !direct) {
             stopDiscoveryIfSettled()
             // Everyone back on the same Wi-Fi: Wi-Fi Direct isn't needed any more.
-            if (!SyncPrefs.directAlways(app) && WifiDirect.state.value.phase != WifiDirect.Phase.Idle) scheduleDirectCheck()
+            if (WifiDirect.state.value.phase != WifiDirect.Phase.Idle) scheduleDirectCheck()
         }
 
         val t = msg.optString("t")
@@ -784,7 +794,12 @@ object SyncEngine {
             "shared" -> Sharing.add(senderId, name, msg)
             "hello" -> {
                 lastHelloAt = now
-                if (!msg.optBoolean("reply")) sendHello(reply = true, to = senderId)
+                // A hello over Wi-Fi Direct is answered over it too (not the Wi-Fi, which sending
+                // prefers): that's how the device that joined learns the link works.
+                if (!msg.optBoolean("reply")) {
+                    if (direct && from != null) helloAt(from, msg.optInt("port"), reply = true)
+                    else sendHello(reply = true, to = senderId)
+                }
                 sendSnapshot(to = senderId)
                 sendApps(to = senderId)
                 flushPending(senderId)
@@ -794,7 +809,7 @@ object SyncEngine {
             "screenReq", "screenOffer", "screenDeny", "screenEnd" -> ScreenMirror.onMessage(app, senderId, name, msg)
             "castReq", "castOffer", "castDeny", "castEnd" -> AppCast.onMessage(app, senderId, name, msg)
             // Another device couldn't reach us otherwise and is trying Wi-Fi Direct: try too.
-            "direct" -> checkDirect(askedBy = senderId)
+            "direct" -> checkDirect(askedBy = senderId, streamHost = msg.optString("host").ifEmpty { null })
             "post" -> {
                 localize(msg, senderId)
                 History.record(app, History.Direction.Received, senderId, name, msg)
@@ -1063,23 +1078,37 @@ object SyncEngine {
      * It never starts on its own while [radioMayBeShared] (only when the user asks): those devices
      * are left to the internet relay or Samsung's Auto Hotspot, and any group of ours is closed.
      */
-    private fun checkDirect(askedBy: String?, force: Boolean = false) {
+    private fun checkDirect(askedBy: String?, force: Boolean = false, streamHost: String? = null) {
         if (!_status.value.running) return
-        if (askedBy != null) directAskedAt = System.currentTimeMillis()
         val links = _status.value.links
-        val always = SyncPrefs.directAlways(app)
+        // Screen mirroring and app casting always stream over Wi-Fi Direct: link with the device on
+        // the other end for as long as the session lasts, whatever the network (the user started it).
+        if (streamHost != null) {
+            WifiDirect.want(host = streamHost == myId, force = true)
+            return
+        }
+        val streaming = streamPeers()
+        if (streaming.isNotEmpty()) {
+            val missing = streaming.filter { links[it]?.direct == null }
+            if (missing.isEmpty()) return
+            val host = minOf(missing.first(), myId)
+            if (WifiDirect.want(host = host == myId, force = true)) {
+                Log.i(TAG, "Wi-Fi Direct: linking for streaming (${if (host == myId) "hosting" else "joining"})")
+                missing.forEach { sendTo(it, JSONObject().put("t", "direct").put("host", host)) }
+            }
+            return
+        }
+        if (askedBy != null) directAskedAt = System.currentTimeMillis()
         val active = _peers.value.values.filter { it.active }.map { it.id }
-        if (!always && !force && radioMayBeShared()) {
+        if (!force && radioMayBeShared()) {
             WifiDirect.release()
             return
         }
-        val missing = active.filter { id ->
-            id == askedBy || if (always) links[id]?.direct == null else links[id]?.host == null
-        }
+        val missing = active.filter { id -> id == askedBy || links[id]?.host == null }
         if (missing.isEmpty()) {
             // Stay a while for a device that asked: it may not see us on Wi-Fi even though we see it.
             val askedLately = System.currentTimeMillis() - directAskedAt < DIRECT_ASKED_HOLD_MS
-            if (!always && !askedLately && active.isNotEmpty() && active.all { links[it]?.host != null }) WifiDirect.release()
+            if (!askedLately && active.isNotEmpty() && active.all { links[it]?.host != null }) WifiDirect.release()
             return
         }
         val host = (active + myId).min() == myId
@@ -1090,17 +1119,75 @@ object SyncEngine {
         }
     }
 
+    /** Devices this one is mirroring or casting with (or waiting to): each gets a Wi-Fi Direct link meanwhile. */
+    private fun streamPeers(): Set<String> = listOfNotNull(
+        ScreenMirror.sharing.value?.peer, ScreenMirror.viewing.value?.peer, ScreenMirror.waiting.value?.peer,
+        AppCast.casting.value?.peer, AppCast.viewing.value?.peer, AppCast.waiting.value?.peer,
+    ).filter { it != myId }.toSet()
+
+    private var streamsJob: Job? = null
+    private var directLinkJob: Job? = null
+
+    /** A mirroring or casting session started or ended: link over Wi-Fi Direct for it, or let the link go. */
+    private fun watchStreams() {
+        streamsJob?.cancel()
+        streamsJob = scope.launch {
+            combine(
+                ScreenMirror.sharing, ScreenMirror.viewing, ScreenMirror.waiting,
+                AppCast.casting, AppCast.viewing, AppCast.waiting,
+            ) { streamPeers() }
+                .distinctUntilChanged()
+                .drop(1)
+                // Ended: wait a moment before letting the link go, since a session passes through
+                // "nothing" between waiting and viewing (or when a cast switches apps).
+                .collect { if (it.isNotEmpty()) scheduleDirectCheck(0, force = true) else scheduleDirectCheck() }
+        }
+        // Our group closed: the devices' Wi-Fi Direct addresses are gone with it, so stop using them
+        // (and let the next session link again instead of thinking it's still linked).
+        scope.launch {
+            WifiDirect.state.map { it.linked }.distinctUntilChanged().filter { !it }.collect {
+                _status.update { s -> s.copy(links = s.links.mapValues { it.value.copy(direct = null) }) }
+            }
+        }.also { directLinkJob = it }
+    }
+
     /** Our Wi-Fi Direct group is up: listen on its fixed port and, unless we host it, say hello to the host. */
     private fun onDirectLinked(hostAddress: InetAddress?) = io.execute {
-        synchronized(this) {
-            if (directServer == null && _status.value.running) {
-                directServer = runCatching { ServerSocket(DIRECT_PORT) }
-                    .onFailure { Log.w(TAG, "Wi-Fi Direct port busy", it) }
-                    .getOrNull()
-                    ?.also { ss -> io.execute { acceptLoop(ss) } }
-            }
-        }
+        openFixedPort()
         if (hostAddress != null) helloAt(hostAddress, DIRECT_PORT)
+    }
+
+    /**
+     * Listen on [DIRECT_PORT] as well as the random port mDNS announces. It's how a device reaches
+     * another one without mDNS: the Wi-Fi Direct host, or the phone whose hotspot it's on.
+     */
+    @Synchronized
+    private fun openFixedPort() {
+        if (directServer != null || !_status.value.running) return
+        directServer = runCatching { ServerSocket(DIRECT_PORT) }
+            .onFailure { Log.w(TAG, "fixed port busy", it) }
+            .getOrNull()
+            ?.also { ss -> io.execute { acceptLoop(ss) } }
+    }
+
+    @Volatile private var lastGatewayHello: InetAddress? = null
+
+    /**
+     * On a hotspot (a metered Wi-Fi), the device sharing it is the gateway, and Android doesn't
+     * announce our service on a hotspot, so mDNS never finds it there. Say hello to the gateway on
+     * the fixed port once: if it's one of our devices, it answers and the two link over the hotspot.
+     * The hello is sealed with the pairing key, so anything else (a router) learns nothing from it.
+     */
+    private fun helloGatewayIfHotspot(caps: NetworkCapabilities?, lp: LinkProperties?) {
+        val onHotspot = caps?.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) == true &&
+            !caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_NOT_METERED)
+        val gateway = lp?.routes?.firstOrNull { it.isDefaultRoute && it.gateway is java.net.Inet4Address }?.gateway
+        if (!onHotspot || gateway == null) { if (!onHotspot) lastGatewayHello = null; return }
+        if (gateway == lastGatewayHello) return
+        lastGatewayHello = gateway
+        Log.i(TAG, "on a hotspot, saying hello to the gateway")
+        // Off the sender thread: a router that drops the connection would hold it for seconds.
+        helloAt(gateway, DIRECT_PORT, on = io)
     }
 
     /** The Wi-Fi Direct setting, the developer option or the permission changed. */
@@ -1155,9 +1242,14 @@ object SyncEngine {
             override fun onCapabilitiesChanged(network: Network, caps: NetworkCapabilities) {
                 networkCaps = caps
                 reportNetwork(caps)
+                helloGatewayIfHotspot(caps, cm.getLinkProperties(network))
+            }
+            override fun onLinkPropertiesChanged(network: Network, lp: LinkProperties) {
+                helloGatewayIfHotspot(networkCaps, lp)
             }
             override fun onLost(network: Network) {
                 networkCaps = null
+                lastGatewayHello = null
                 reportNetwork(null)
                 // Wi-Fi Direct links don't go through this network, so they stay.
                 _status.update { s ->

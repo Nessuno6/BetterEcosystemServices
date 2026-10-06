@@ -1272,7 +1272,6 @@ private fun DevGeneralScreen(onBack: () -> Unit) {
     WatchQuota()
     var password by remember { mutableStateOf("") }
     var wrong by remember { mutableStateOf(false) }
-    var directAlways by remember { mutableStateOf(SyncPrefs.directAlways(ctx)) }
     val direct by WifiDirect.state.collectAsState()
 
     OneUiScreen(
@@ -1282,25 +1281,30 @@ private fun DevGeneralScreen(onBack: () -> Unit) {
         subtitle = { Text("Developer options", style = MaterialTheme.typography.bodyMedium, color = c.textSecondary) },
     ) {
         sectionHeader("Wi-Fi Direct")
-        item(key = "direct-always") {
+        item(key = "direct-status") {
             OneUiGroup {
-                OneUiSwitchRow(
-                    title = "Use Wi-Fi Direct on the same Wi-Fi",
-                    summary = "Link and send over Wi-Fi Direct even when the devices see each other on Wi-Fi · " +
-                        direct.phase.name.lowercase() + (if (direct.members > 0) " · ${direct.members} linked" else ""),
-                    checked = directAlways,
-                    onCheckedChange = {
-                        directAlways = it
-                        SyncPrefs.setDirectAlways(ctx, it)
-                        SyncEngine.directSettingsChanged()
-                    },
+                OneUiRow(
+                    title = "Status",
+                    summary = when (direct.phase) {
+                        WifiDirect.Phase.Off -> "Off"
+                        WifiDirect.Phase.NoPermission -> "Needs the Nearby devices permission"
+                        WifiDirect.Phase.WifiOff -> "Wi-Fi is off"
+                        WifiDirect.Phase.Idle -> "Not linked"
+                        WifiDirect.Phase.Joining -> "Looking for the group to join…"
+                        WifiDirect.Phase.Hosting ->
+                            if (direct.members > 0) "Hosting · ${direct.members} linked" else "Hosting · waiting for devices…"
+                        WifiDirect.Phase.Joined -> "Linked"
+                        WifiDirect.Phase.Busy -> "Paused · another app is using Wi-Fi Direct"
+                    } + (direct.error?.let { " · $it" } ?: ""),
                 )
             }
         }
         footnote(
-            "For testing Wi-Fi Direct at home. Set it on every device; turn it off afterwards, since it keeps the " +
-                "Wi-Fi Direct group open.",
-            key = "direct-always-footer",
+            "Screen mirroring and app casting always link over Wi-Fi Direct while they run (if it can't come up, " +
+                "they use the Wi-Fi), and the link closes when they end. Notifications use it only when your " +
+                "devices can't reach each other otherwise, and never on mobile data or a hotspot, where it would " +
+                "get in the way of Auto Hotspot.",
+            key = "direct-footer",
         )
 
         sectionHeader("Internet sync limit")

@@ -48,7 +48,6 @@ object SyncPrefs {
     private const val KEY_WIFI_DIRECT = "wifi_direct"
     private const val KEY_MIRROR_QUALITY = "mirror_quality"
     private const val KEY_MIRROR_AUDIO = "mirror_audio"
-    private const val KEY_DIRECT_ALWAYS = "wifi_direct_always"
     private const val KEY_PAUSED = "connections_paused"
 
     private fun prefs(c: Context): SharedPreferences =
@@ -274,10 +273,6 @@ object SyncPrefs {
     /** Send this device's sound along when its screen is mirrored. On by default. */
     fun mirrorAudio(c: Context): Boolean = prefs(c).getBoolean(KEY_MIRROR_AUDIO, true)
     fun setMirrorAudio(c: Context, v: Boolean) = prefs(c).edit().putBoolean(KEY_MIRROR_AUDIO, v).apply()
-
-    /** Developer option: use Wi-Fi Direct even with every device on the same Wi-Fi (for testing). */
-    fun directAlways(c: Context): Boolean = prefs(c).getBoolean(KEY_DIRECT_ALWAYS, false)
-    fun setDirectAlways(c: Context, v: Boolean) = prefs(c).edit().putBoolean(KEY_DIRECT_ALWAYS, v).apply()
 
     /** Every connection is cut (quick panel tile): no Wi-Fi, Wi-Fi Direct or internet links until turned back on. */
     fun paused(c: Context): Boolean = prefs(c).getBoolean(KEY_PAUSED, false)

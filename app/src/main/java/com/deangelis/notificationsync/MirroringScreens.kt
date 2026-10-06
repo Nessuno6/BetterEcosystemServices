@@ -136,7 +136,7 @@ internal fun MirroringScreen(tick: Int, onBack: () -> Unit, onOpenSettings: () -
         }
         footnote(
             "Mirroring needs both devices on the same Wi-Fi, or linked over Wi-Fi Direct; it never goes over " +
-                "the internet. Android asks before a screen is shared (unless root or Shizuku is on in Developer options), " +
+                "the internet. Android asks before a screen is shared (unless Shizuku or root is on), " +
                 "and protected content like streaming video shows as black.",
             key = "mirror-footer",
         )
@@ -286,6 +286,7 @@ internal fun MirroringSettingsScreen(tick: Int, onBack: () -> Unit) {
                 "Sound is captured from apps, not the microphone; apps that block recording stay silent.",
             key = "this-footer",
         )
+        shizukuSection()
         viewerWindowSection()
     }
 }

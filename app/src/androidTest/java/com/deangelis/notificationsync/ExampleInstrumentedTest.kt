@@ -19,6 +19,6 @@ class ExampleInstrumentedTest {
     fun useAppContext() {
         // Context of the app under test.
         val appContext = InstrumentationRegistry.getInstrumentation().targetContext
-        assertEquals("com.deangelis.notificationsync", appContext.packageName)
+        assertEquals("com.deangelis.betterecosystemservices", appContext.packageName)
     }
 }

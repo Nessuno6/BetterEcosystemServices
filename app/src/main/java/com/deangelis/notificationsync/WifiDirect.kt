@@ -113,6 +113,9 @@ object WifiDirect {
         return b[0] == 192.toByte() && b[1] == 168.toByte() && b[2] == 49.toByte()
     }
 
+    /** Wi-Fi Direct can be brought up on this device now (on in Settings, permitted, Wi-Fi on, not taken by another app). */
+    fun canLink(): Boolean = _state.value.phase !in setOf(Phase.Off, Phase.NoPermission, Phase.WifiOff, Phase.Busy)
+
     fun hasPermission(c: Context) =
         ContextCompat.checkSelfPermission(c, Manifest.permission.NEARBY_WIFI_DEVICES) == PackageManager.PERMISSION_GRANTED
 

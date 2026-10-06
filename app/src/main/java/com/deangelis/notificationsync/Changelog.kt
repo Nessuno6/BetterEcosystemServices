@@ -6,6 +6,16 @@ object Changelog {
 
     val releases = listOf(
         Release(
+            "3.6",
+            listOf(
+                "Screen mirroring and app casting now always link over Wi-Fi Direct while they run, and close the link when they end",
+                "The confusing \"Use Wi-Fi Direct on the same Wi-Fi\" developer option is gone; Developer options → General shows Wi-Fi Direct's status instead",
+                "Shizuku moved to Settings → Screen mirroring and App casting; root stays in Developer options",
+                "Your devices now find each other on a phone's hotspot (Auto Hotspot) and sync directly over it, instead of only through the internet",
+                "The app is now com.deangelis.betterecosystemservices, to match its name. It installs as a new app: sign in to internet sync again and turn its permissions back on",
+            ),
+        ),
+        Release(
             "3.5",
             listOf(
                 "New Device links tile in the quick panel: cuts every connection the app has in one tap (and brings them back), for when another feature needs your Wi-Fi to itself",
