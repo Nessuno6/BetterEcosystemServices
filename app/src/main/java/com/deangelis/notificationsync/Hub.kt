@@ -71,7 +71,8 @@ enum class Service(
     Casting(
         "casting", "App casting", R.drawable.ic_app_casting,
         "Send one of this device's apps to another device and use it there, on its own screen, " +
-            "while the rest of this device stays free. Needs root or Shizuku. Works in both directions.",
+            "while the rest of this device stays free. Or open a whole second desktop on a TV, monitor or your " +
+            "tablet. Needs root or Shizuku. Works in both directions.",
         available = true,
     ),
 }
@@ -151,6 +152,7 @@ internal fun HomeScreen(tick: Int, onOpen: (Service) -> Unit, onOpenGeneral: () 
     val mirrorSharing by ScreenMirror.sharing.collectAsState()
     val mirrorViewing by ScreenMirror.viewing.collectAsState()
     val castCasting by AppCast.casting.collectAsState()
+    val secondScreen by SecondScreen.local.collectAsState()
     val castViewing by AppCast.viewing.collectAsState()
     val rooted = remember(tick) { Privileged.enabled(ctx) }
     val paused = SyncEngine.status.collectAsState().value.paused
@@ -207,6 +209,8 @@ internal fun HomeScreen(tick: Int, onOpen: (Service) -> Unit, onOpenGeneral: () 
                             else -> "Ready" to c.primary
                         }
                         Service.Casting -> when {
+                            castCasting != null && SecondScreen.isDesktop(castCasting) -> "Second screen on ${castCasting!!.peerName}" to c.success
+                            secondScreen != null -> "Second screen on ${secondScreen!!.output.name}" to c.success
                             castCasting != null -> "Casting ${castCasting!!.appLabel} to ${castCasting!!.peerName}" to c.success
                             castViewing != null -> "Using ${castViewing!!.appLabel} from ${castViewing!!.peerName}" to c.success
                             !paired -> "Not paired" to c.textSecondary

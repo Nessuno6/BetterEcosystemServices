@@ -6,6 +6,17 @@ object Changelog {
 
     val releases = listOf(
         Release(
+            "3.7",
+            listOf(
+                "New in App casting: Second screen. Like Samsung's Second Screen and DeX, this device gets a whole second desktop where any of its apps opens in a window, shown on a bigger screen while this device stays free",
+                "Show it on one of your devices (use it there by touch), on a TV or adapter with Miracast, on a Windows PC set to \"Project to this PC\", or on a Chromecast",
+                "On large screens One UI's own DeX desktop runs there; otherwise the app adds a taskbar to open apps, switch, snap, maximize, close or send a window back to this device",
+                "On a TV, use this device as the remote: touch a live picture of the second screen (from the notification or the Second screen page)",
+                "A Chromecast plays the second screen as live video a few seconds behind, so it suits showing things more than typing",
+                "Needs root or Shizuku on the device whose desktop it is, like app casting",
+            ),
+        ),
+        Release(
             "3.6",
             listOf(
                 "Screen mirroring and app casting now always link over Wi-Fi Direct while they run, and close the link when they end",

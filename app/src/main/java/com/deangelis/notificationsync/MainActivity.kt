@@ -372,7 +372,8 @@ private fun App(tick: Int) {
             "persistent" -> PersistentScreen(tick, onBack = ::back)
             "history" -> HistoryScreen(onBack = ::back)
             "mirroring" -> MirroringScreen(tick, onBack = ::back, onOpenSettings = { navigate("set_mirroring") })
-            "casting" -> CastingScreen(tick, onBack = ::back, onOpenSettings = { navigate("set_casting") })
+            "casting" -> CastingScreen(tick, onBack = ::back, onOpenSettings = { navigate("set_casting") }, onOpenSecondScreen = { navigate("second_screen") })
+            "second_screen" -> SecondScreenScreen(tick, onBack = ::back)
 
             // Settings
             "settings" -> SettingsHomeScreen(

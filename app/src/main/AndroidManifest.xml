@@ -28,6 +28,8 @@
     <!-- App casting runs a chosen app on its own virtual display (root); its service is special-use. -->
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_SPECIAL_USE" />
     <uses-permission android:name="android.permission.RECORD_AUDIO" />
+    <!-- Second screen: its taskbar is a window this app puts on the second screen's own display. -->
+    <uses-permission android:name="android.permission.SYSTEM_ALERT_WINDOW" />
     <uses-permission android:name="android.permission.CHANGE_WIFI_STATE" />
     <!-- Wi-Fi lock while a screen or app is streamed, so Wi-Fi power saving doesn't add lag. -->
     <uses-permission android:name="android.permission.WAKE_LOCK" />
@@ -139,6 +141,42 @@
         <receiver
             android:name=".StopAppCastReceiver"
             android:exported="false" />
+
+        <!-- Second screen (under App casting): a desktop shown on a Miracast receiver or a Chromecast. -->
+        <service
+            android:name=".SecondScreenService"
+            android:exported="false"
+            android:foregroundServiceType="specialUse">
+            <property
+                android:name="android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE"
+                android:value="Shows a second desktop of this device on a TV or display (second screen)" />
+        </service>
+
+        <receiver
+            android:name=".StopSecondScreenReceiver"
+            android:exported="false" />
+
+        <!-- Fills a Miracast receiver's display with the second screen. -->
+        <activity
+            android:name=".SecondScreenOutputActivity"
+            android:exported="false"
+            android:excludeFromRecents="true"
+            android:taskAffinity="com.deangelis.notificationsync.secondscreen.output"
+            android:label="Second screen"
+            android:resizeableActivity="true"
+            android:configChanges="screenSize|smallestScreenSize|screenLayout|orientation|keyboardHidden|density|uiMode"
+            android:theme="@style/Theme.NotificationSync.Viewer" />
+
+        <!-- This device as the remote for a second screen on a TV. -->
+        <activity
+            android:name=".SecondScreenRemoteActivity"
+            android:exported="false"
+            android:launchMode="singleTask"
+            android:taskAffinity="com.deangelis.notificationsync.secondscreen"
+            android:label="Second screen"
+            android:resizeableActivity="true"
+            android:configChanges="screenSize|smallestScreenSize|screenLayout|orientation|keyboardHidden|density|uiMode"
+            android:theme="@style/Theme.NotificationSync.Viewer" />
 
         <service
             android:name=".RemoteControlService"
