@@ -15,6 +15,9 @@ import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.update
@@ -180,6 +183,7 @@ object SyncEngine {
             refreshSharingNotice()
             WifiDirect.start(app, c, ::onDirectLinked)
             scheduleDirectCheck()
+            watchLocalReach()
         } catch (e: Exception) {
             Log.e(TAG, "start failed", e)
             _status.update { it.copy(lastError = "Could not start: ${e.message}") }
@@ -194,6 +198,7 @@ object SyncEngine {
         networkCallback = null
         reconnects.values.forEach { it.cancel(false) }
         reconnects.clear()
+        stopWatchingLocalReach()
         stopDiscovery()
         registration?.let { runCatching { nsd?.unregisterService(it) } }
         registration = null
@@ -914,6 +919,73 @@ object SyncEngine {
         }
         _status.update { it.copy(lastEvent = "Found a device at ${host.hostAddress}") }
         helloAt(host, port)
+    }
+
+    // ------------------------------------------------------------ internet fallback
+
+    /** A device unreachable locally this long turns internet sync on, even on a trusted Wi-Fi. */
+    private const val FALLBACK_ON_MS = 20_000L
+
+    /** Everyone reachable locally again this long turns that fallback back off (no flapping). */
+    private const val FALLBACK_OFF_MS = 30_000L
+
+    private var reachJob: Job? = null
+    private var reachRecheck: java.util.concurrent.ScheduledFuture<*>? = null
+    /** Since when some device has had no local link (0 = none missing). */
+    @Volatile private var gapSince = 0L
+    /** Since when every device has been reachable locally again (0 = not all reachable). */
+    @Volatile private var closedSince = 0L
+
+    /**
+     * Follows whether every device we sync with is reachable on this network or over Wi-Fi Direct,
+     * and asks [CloudSync] for the internet relay when one hasn't been for a while.
+     */
+    private fun watchLocalReach() {
+        reachJob?.cancel()
+        reachJob = scope.launch {
+            combine(_status, _peers) { status, peers ->
+                peers.values.any { it.active && status.links[it.id]?.local != true }
+            }.distinctUntilChanged().collect { gap ->
+                synchronized(this@SyncEngine) {
+                    val now = System.currentTimeMillis()
+                    if (gap) { if (gapSince == 0L) gapSince = now; closedSince = 0L }
+                    else { if (closedSince == 0L) closedSince = now; gapSince = 0L }
+                }
+                evaluateFallback()
+            }
+        }
+    }
+
+    private fun stopWatchingLocalReach() {
+        reachJob?.cancel()
+        reachJob = null
+        reachRecheck?.cancel(false)
+        gapSince = 0L
+        closedSince = 0L
+        CloudSync.setLocalFallback(false)
+    }
+
+    @Synchronized
+    private fun evaluateFallback() {
+        reachRecheck?.cancel(false)
+        val now = System.currentTimeMillis()
+        val on = CloudSync.state.value.fallback
+        var wait = 0L
+        val want = when {
+            gapSince != 0L -> {
+                val left = FALLBACK_ON_MS - (now - gapSince)
+                if (!on && left > 0) wait = left
+                on || left <= 0
+            }
+            closedSince != 0L && on -> {
+                val left = FALLBACK_OFF_MS - (now - closedSince)
+                if (left > 0) wait = left
+                left > 0
+            }
+            else -> false
+        }
+        CloudSync.setLocalFallback(want)
+        if (wait > 0) reachRecheck = timeouts.schedule({ evaluateFallback() }, wait, TimeUnit.MILLISECONDS)
     }
 
     // ------------------------------------------------------------ Wi-Fi Direct

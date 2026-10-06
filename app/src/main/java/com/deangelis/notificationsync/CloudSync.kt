@@ -106,6 +106,8 @@ object CloudSync {
         val network: String? = null,
         /** On one of the trusted Wi-Fi networks (so, in auto mode, internet sync is off). */
         val trusted: Boolean = true,
+        /** A device we sync with can't be reached locally, so auto mode uses the internet even on a trusted Wi-Fi. */
+        val fallback: Boolean = false,
     ) {
         val limitReached: Boolean get() = monthBytes >= LIMIT_BYTES
         /** Over the limit and not unlocked: internet sync stays off until next month. */
@@ -142,6 +144,8 @@ object CloudSync {
     /** Current connectivity, kept up to date by [SyncEngine]'s network callback. Assume a trusted Wi-Fi until told. */
     @Volatile private var onWifi = true
     @Volatile private var trusted = true
+    /** Set by [SyncEngine] while a device can't be reached on this network or over Wi-Fi Direct. */
+    @Volatile private var fallback = false
 
     private val auth get() = Firebase.auth
     private val db get() = Firebase.database
@@ -164,12 +168,24 @@ object CloudSync {
     }
 
     /**
-     * Internet sync is on when: in automatic mode, we're signed in and not on a trusted Wi-Fi;
-     * otherwise the manual switch. Either way it's off once the monthly limit blocks it.
+     * Internet sync is on when: in automatic mode, we're signed in and either not on a trusted
+     * Wi-Fi or a device can't be reached locally; otherwise the manual switch. Either way it's off
+     * once the monthly limit blocks it.
      */
     private fun effectiveEnabled(signedIn: Boolean): Boolean {
         if (_state.value.blocked) return false
-        return if (SyncPrefs.autoCloud(app)) signedIn && !trusted else SyncPrefs.cloudSync(app)
+        return if (SyncPrefs.autoCloud(app)) signedIn && (!trusted || fallback) else SyncPrefs.cloudSync(app)
+    }
+
+    /**
+     * [needed]: some device we sync with can't be reached on this network or over Wi-Fi Direct. In
+     * automatic mode that turns internet sync on even on a trusted Wi-Fi, so they stay in touch.
+     */
+    fun setLocalFallback(needed: Boolean) {
+        if (fallback == needed) return
+        fallback = needed
+        _state.update { it.copy(fallback = needed) }
+        if (::app.isInitialized && SyncPrefs.autoCloud(app) && trusted) main.post { restart() }
     }
 
     /**
@@ -199,7 +215,7 @@ object CloudSync {
         val user = auth.currentUser
         val enabled = effectiveEnabled(user != null)
         _state.update {
-            it.copy(signedIn = user != null, email = user?.email, enabled = enabled, auto = SyncPrefs.autoCloud(app), onWifi = onWifi, trusted = trusted)
+            it.copy(signedIn = user != null, email = user?.email, enabled = enabled, auto = SyncPrefs.autoCloud(app), onWifi = onWifi, trusted = trusted, fallback = fallback)
         }
         // With the relay off and no screen showing the quota nothing stays attached, so Firebase
         // closes its connection when idle instead of keeping the radio awake all day.
