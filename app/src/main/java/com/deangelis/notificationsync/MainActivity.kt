@@ -238,8 +238,8 @@ private fun LockScreen(tick: Int) {
  * About. Each service, and each service's settings, is a detail screen below these.
  */
 private val Tabs = listOf(
-    OneUiTab("settings", "Settings", R.drawable.ic_settings),
     OneUiTab("home", "Home", R.drawable.ic_home, R.drawable.ic_home_filled),
+    OneUiTab("settings", "Settings", R.drawable.ic_settings),
     OneUiTab("about", "About", R.drawable.ic_about, R.drawable.ic_about_filled),
 )
 
