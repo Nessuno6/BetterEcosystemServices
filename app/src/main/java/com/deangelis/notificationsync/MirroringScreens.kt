@@ -136,7 +136,7 @@ internal fun MirroringScreen(tick: Int, onBack: () -> Unit, onOpenSettings: () -
         }
         footnote(
             "Mirroring needs both devices on the same Wi-Fi, or linked over Wi-Fi Direct; it never goes over " +
-                "the internet. Android asks before a screen is shared (unless root is on in Developer options), " +
+                "the internet. Android asks before a screen is shared (unless root or Shizuku is on in Developer options), " +
                 "and protected content like streaming video shows as black.",
             key = "mirror-footer",
         )
@@ -199,12 +199,12 @@ private fun RemoteControlRow(tick: Int) {
     val ctx = LocalContext.current
     val c = OneUi.colors
     val on = remember(tick) { RemoteControlService.enabled(ctx) }
-    val root = remember(tick) { SyncPrefs.useRoot(ctx) }
+    val root = remember(tick) { Privileged.enabled(ctx) }
     OneUiRow(
         title = "Let your devices control this one",
         summary = when {
             on -> "On · touches from the device showing this screen work here"
-            root -> "Switched on automatically with root when mirroring starts"
+            root -> "Switched on automatically when mirroring starts (root or Shizuku)"
             else -> "Turn on Remote control in Accessibility settings · otherwise it's view only"
         },
         summaryColor = if (on || root) c.textSecondary else c.primary,
@@ -286,5 +286,6 @@ internal fun MirroringSettingsScreen(tick: Int, onBack: () -> Unit) {
                 "Sound is captured from apps, not the microphone; apps that block recording stay silent.",
             key = "this-footer",
         )
+        viewerWindowSection()
     }
 }

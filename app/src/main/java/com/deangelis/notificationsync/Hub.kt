@@ -21,6 +21,7 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -70,7 +71,7 @@ enum class Service(
     Casting(
         "casting", "App casting", R.drawable.ic_app_casting,
         "Send one of this device's apps to another device and use it there, on its own screen, " +
-            "while the rest of this device stays free. Needs root. Works in both directions.",
+            "while the rest of this device stays free. Needs root or Shizuku. Works in both directions.",
         available = true,
     ),
 }
@@ -150,7 +151,7 @@ internal fun HomeScreen(tick: Int, onOpen: (Service) -> Unit, onOpenGeneral: () 
     val mirrorViewing by ScreenMirror.viewing.collectAsState()
     val castCasting by AppCast.casting.collectAsState()
     val castViewing by AppCast.viewing.collectAsState()
-    val rooted = remember(tick) { SyncPrefs.useRoot(ctx) }
+    val rooted = remember(tick) { Privileged.enabled(ctx) }
 
     OneUiScreen(
         title = "Better Ecosystem Services",
@@ -194,7 +195,7 @@ internal fun HomeScreen(tick: Int, onOpen: (Service) -> Unit, onOpenGeneral: () 
                             castCasting != null -> "Casting ${castCasting!!.appLabel} to ${castCasting!!.peerName}" to c.success
                             castViewing != null -> "Using ${castViewing!!.appLabel} from ${castViewing!!.peerName}" to c.success
                             !paired -> "Not paired" to c.textSecondary
-                            !rooted -> "Needs root (Developer options)" to c.textSecondary
+                            !rooted -> "Needs root or Shizuku (Developer options)" to c.textSecondary
                             else -> "Ready" to c.primary
                         }
                     }
@@ -240,7 +241,7 @@ internal fun UpcomingServiceScreen(service: Service, onBack: () -> Unit) {
         }
         footnote(
             "Android asks for permission each time a screen or app starts being shared, and protected content " +
-                "(like streaming video) shows as black. With root (Developer options), the permission prompt can be skipped.",
+                "(like streaming video) shows as black. With root or Shizuku (Developer options), the permission prompt can be skipped.",
             key = "upcoming-footer",
         )
     }
@@ -415,7 +416,7 @@ internal fun DeveloperHomeScreen(onOpenGeneral: () -> Unit, onOpen: (Service) ->
                         title = s.title,
                         summary = when (s) {
                             Service.Notifications -> "Notification access"
-                            else -> "Root access"
+                            else -> "Root or Shizuku"
                         },
                         leading = { ServiceIcon(s.icon, enabled = s.available) },
                         onClick = { onOpen(s) },
@@ -439,7 +440,7 @@ internal fun DeveloperHomeScreen(onOpenGeneral: () -> Unit, onOpen: (Service) ->
     }
 }
 
-/** Developer options of screen mirroring or app casting: root access. */
+/** Developer options of screen mirroring or app casting: privileged access through root or Shizuku. */
 @Composable
 internal fun RootDevScreen(service: Service, onBack: () -> Unit) {
     val ctx = LocalContext.current
@@ -448,6 +449,24 @@ internal fun RootDevScreen(service: Service, onBack: () -> Unit) {
     var useRoot by remember { mutableStateOf(SyncPrefs.useRoot(ctx)) }
     var checking by remember { mutableStateOf(false) }
     var refused by remember { mutableStateOf(false) }
+    var useShizuku by remember { mutableStateOf(SyncPrefs.useShizuku(ctx)) }
+    var shizukuAsking by remember { mutableStateOf(false) }
+    // null = fine, otherwise why Shizuku can't be used right now.
+    var shizukuProblem by remember { mutableStateOf<String?>(null) }
+    // Shizuku hands this app its connection a moment after it starts: look again then.
+    var shizukuTick by remember { mutableIntStateOf(0) }
+    DisposableEffect(Unit) {
+        val l = rikka.shizuku.Shizuku.OnBinderReceivedListener { shizukuTick++ }
+        val d = rikka.shizuku.Shizuku.OnBinderDeadListener { shizukuTick++ }
+        rikka.shizuku.Shizuku.addBinderReceivedListenerSticky(l)
+        rikka.shizuku.Shizuku.addBinderDeadListener(d)
+        onDispose {
+            rikka.shizuku.Shizuku.removeBinderReceivedListener(l)
+            rikka.shizuku.Shizuku.removeBinderDeadListener(d)
+        }
+    }
+    val shizukuReady = remember(shizukuTick, useShizuku, shizukuAsking) { Privileged.shizukuReady() }
+    val shizukuRunning = remember(shizukuTick, useShizuku, shizukuAsking) { Privileged.shizukuRunning() }
 
     OneUiScreen(
         title = service.title,
@@ -455,7 +474,7 @@ internal fun RootDevScreen(service: Service, onBack: () -> Unit) {
         onNavigate = onBack,
         subtitle = { Text("Developer options", style = MaterialTheme.typography.bodyMedium, color = c.textSecondary) },
     ) {
-        sectionHeader("Root")
+        sectionHeader("Privileged access")
         item(key = "root") {
             OneUiGroup {
                 OneUiRow(
@@ -480,7 +499,7 @@ internal fun RootDevScreen(service: Service, onBack: () -> Unit) {
                             checking = true
                             refused = false
                             scope.launch {
-                                val ok = Root.check()
+                                val ok = Privileged.checkRoot()
                                 checking = false
                                 refused = !ok
                                 useRoot = ok
@@ -490,13 +509,55 @@ internal fun RootDevScreen(service: Service, onBack: () -> Unit) {
                     },
                     trailing = { OneUiSwitch(useRoot) },
                 )
+                OneUiRow(
+                    title = "Use Shizuku",
+                    summary = when {
+                        shizukuAsking -> "Waiting for Shizuku…"
+                        shizukuProblem != null -> shizukuProblem
+                        useShizuku && useRoot -> "On · root is used while it's on too"
+                        useShizuku && shizukuReady ->
+                            "Granted · running as " + (if (Privileged.shizukuIsRoot()) "root" else "the ADB shell")
+                        useShizuku && !shizukuRunning -> "Shizuku isn't running. Start it in the Shizuku app"
+                        useShizuku -> "Not granted. Allow Better Ecosystem Services in Shizuku"
+                        else -> "Off · works without root, through Wireless debugging"
+                    },
+                    summaryColor = when {
+                        shizukuProblem != null -> c.error
+                        useShizuku && shizukuReady -> c.success
+                        useShizuku -> c.warning
+                        else -> c.textSecondary
+                    },
+                    enabled = !shizukuAsking,
+                    onClick = {
+                        shizukuProblem = null
+                        if (useShizuku) {
+                            useShizuku = false
+                            SyncPrefs.setUseShizuku(ctx, false)
+                        } else {
+                            shizukuAsking = true
+                            scope.launch {
+                                val ok = Privileged.requestShizuku()
+                                shizukuAsking = false
+                                shizukuProblem = when (ok) {
+                                    null -> "Shizuku isn't running. Install it and start it, then try again"
+                                    false -> "Not granted. Allow Better Ecosystem Services in Shizuku, then try again"
+                                    true -> null
+                                }
+                                useShizuku = ok == true
+                                SyncPrefs.setUseShizuku(ctx, ok == true)
+                            }
+                        }
+                    },
+                    trailing = { OneUiSwitch(useShizuku) },
+                )
             }
         }
         footnote(
-            "Without root, Android asks for permission every time a screen or app starts being shared, and " +
-                "touches from your other device go through an accessibility service. With root, sharing starts " +
-                "without the prompt and a cast app runs on its own virtual display, so this device stays free. " +
-                "Only for rooted devices; the root manager decides which apps get root.",
+            "Without privileged access, Android asks for permission every time a screen starts being shared, " +
+                "touches from your other device go through an accessibility service, and apps can't be cast. " +
+                "With it, sharing starts without the prompt and a cast app runs on its own virtual display, so " +
+                "this device stays free. Root comes from your root manager. Shizuku gives the same access " +
+                "without root, but has to be started again through Wireless debugging after every restart.",
             key = "root-footer",
         )
     }

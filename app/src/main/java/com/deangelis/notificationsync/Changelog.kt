@@ -6,6 +6,21 @@ object Changelog {
 
     val releases = listOf(
         Release(
+            "3.4",
+            listOf(
+                "App casting feels much quicker: touches, drags and scrolls now follow your finger live instead of happening after you lift it",
+                "The keyboard now opens inside a cast app, on the device you're using it from, instead of on the other device's screen",
+                "Typing on a hardware keyboard goes to the cast app",
+                "A cast app or mirrored screen can open in a pop-up window you can move and resize (Settings → Screen mirroring or App casting; on by default on tablets)",
+                "A cast app is laid out again for its window as you resize it, like an app of this device",
+                "A cast app and a mirrored screen can be open at the same time, in separate windows",
+                "After a Wi-Fi hiccup, casting and mirroring jump straight back to live instead of playing behind",
+                "Wi-Fi power saving is kept off while streaming, which removes random stutters (fully with root)",
+                "Shizuku works as an alternative to root for screen mirroring and app casting (Developer options)",
+                "Automatic internet sync now also turns on when one of your devices can't be reached on your trusted Wi-Fi, and off again once it's back",
+            ),
+        ),
+        Release(
             "3.3.2",
             listOf(
                 "Fixed: devices that lost each other (often after casting) now reconnect on their own instead of staying disconnected",

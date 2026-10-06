@@ -40,6 +40,8 @@ import androidx.core.graphics.drawable.toBitmap
 import com.deangelis.notificationsync.ui.GroupDivider
 import com.deangelis.notificationsync.ui.OneUiGroup
 import com.deangelis.notificationsync.ui.OneUiRow
+import com.deangelis.notificationsync.ui.OneUiSwitch
+import androidx.compose.foundation.lazy.LazyListScope
 import com.deangelis.notificationsync.ui.OneUiScreen
 import com.deangelis.notificationsync.ui.OneUiSearchField
 import com.deangelis.notificationsync.ui.OneUiSegmented
@@ -74,7 +76,7 @@ internal fun CastingScreen(tick: Int, onBack: () -> Unit, onOpenSettings: () -> 
     val viewing by AppCast.viewing.collectAsState()
     val waiting by AppCast.waiting.collectAsState()
     val error by AppCast.error.collectAsState()
-    val rooted = remember(tick) { SyncPrefs.useRoot(ctx) }
+    val rooted = remember(tick) { Privileged.enabled(ctx) }
 
     val devices = peers.values.filter { it.active }.sortedWith(
         compareBy({ !AppCast.canReach(it.id) }, { it.name.lowercase() })
@@ -128,7 +130,7 @@ internal fun CastingScreen(tick: Int, onBack: () -> Unit, onOpenSettings: () -> 
                         OneUiRow("Using ${s.appLabel}", summary = "From ${s.peerName} · open full screen", leading = { StatusDot(c.success) })
                     }
                     waiting?.let { s ->
-                        OneUiRow("Waiting for ${s.peerName}", summary = "It needs root to cast the app",
+                        OneUiRow("Waiting for ${s.peerName}", summary = "It needs root or Shizuku to cast the app",
                             leading = { StatusDot(c.warning) },
                             trailing = { com.deangelis.notificationsync.ui.OneUiTextAction("Cancel") { AppCast.cancelWaiting() } })
                     }
@@ -178,10 +180,10 @@ internal fun CastingScreen(tick: Int, onBack: () -> Unit, onOpenSettings: () -> 
             )
         }
         if (tab == 0 && !rooted) {
-            footnote("Casting your app needs root on this device (Developer options → App casting).", key = "need-root")
+            footnote("Casting your app needs root or Shizuku on this device (Developer options → App casting).", key = "need-root")
         }
         if (tab == 1) {
-            footnote("Runs one of ${targetPeer?.name ?: "the device"}'s apps here. It needs root over there.", key = "their-note")
+            footnote("Runs one of ${targetPeer?.name ?: "the device"}'s apps here. It needs root or Shizuku over there.", key = "their-note")
         }
         item(key = "search") { OneUiSearchField(query, { query = it }, "Search apps") }
 
@@ -259,6 +261,34 @@ internal fun CastingSettingsScreen(onBack: () -> Unit) {
                 quality = it; SyncPrefs.setMirrorQuality(ctx, it)
             }, Modifier.padding(top = 4.dp))
         }
-        footnote("Shared with screen mirroring. A cast app streams at a phone-shaped size.", key = "q-footer")
+        footnote(
+            "Shared with screen mirroring. A cast app is sized to fit the window it's shown in, then scaled to this.",
+            key = "q-footer",
+        )
+        viewerWindowSection()
     }
+}
+
+/** "Open in a pop-up window", shared by screen mirroring and app casting. */
+internal fun LazyListScope.viewerWindowSection() {
+    sectionHeader("On this device")
+    item(key = "windowed") {
+        val ctx = LocalContext.current
+        var on by remember { mutableStateOf(SyncPrefs.viewerWindowed(ctx)) }
+        OneUiGroup {
+            OneUiRow(
+                title = "Open in a pop-up window",
+                summary = if (on) "A shared screen or app opens in a window you can move and resize"
+                else "A shared screen or app opens full screen",
+                onClick = { on = !on; SyncPrefs.setViewerWindowed(ctx, on) },
+                trailing = { OneUiSwitch(on) },
+            )
+        }
+    }
+    footnote(
+        "Shared by screen mirroring and app casting. A cast app is laid out again for the window as you " +
+            "resize it; a mirrored screen is scaled to fit. With root or Shizuku the window opens as a pop-up " +
+            "even from the background.",
+        key = "windowed-footer",
+    )
 }

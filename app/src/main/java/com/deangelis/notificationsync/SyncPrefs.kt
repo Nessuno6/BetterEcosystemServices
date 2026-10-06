@@ -43,6 +43,8 @@ object SyncPrefs {
     private const val KEY_INTRO_SEEN = "intro_seen"
     private const val KEY_BRIDGE_APPS = "bridge_apps"
     private const val KEY_USE_ROOT = "use_root"
+    private const val KEY_USE_SHIZUKU = "use_shizuku"
+    private const val KEY_VIEWER_WINDOWED = "viewer_windowed"
     private const val KEY_WIFI_DIRECT = "wifi_direct"
     private const val KEY_MIRROR_QUALITY = "mirror_quality"
     private const val KEY_MIRROR_AUDIO = "mirror_audio"
@@ -247,6 +249,18 @@ object SyncPrefs {
     /** Developer option: let screen mirroring and app casting use root (granted by the root manager). */
     fun useRoot(c: Context): Boolean = prefs(c).getBoolean(KEY_USE_ROOT, false)
     fun setUseRoot(c: Context, v: Boolean) = prefs(c).edit().putBoolean(KEY_USE_ROOT, v).apply()
+
+    /** Developer option: the same as [useRoot], through Shizuku (the ADB shell) instead. See [Privileged]. */
+    fun useShizuku(c: Context): Boolean = prefs(c).getBoolean(KEY_USE_SHIZUKU, false)
+    fun setUseShizuku(c: Context, v: Boolean) = prefs(c).edit().putBoolean(KEY_USE_SHIZUKU, v).apply()
+
+    /**
+     * Open a mirrored screen or a cast app in a pop-up window instead of full screen. Defaults to on
+     * for tablets, where there's room for it.
+     */
+    fun viewerWindowed(c: Context): Boolean =
+        prefs(c).getBoolean(KEY_VIEWER_WINDOWED, c.resources.configuration.smallestScreenWidthDp >= 600)
+    fun setViewerWindowed(c: Context, v: Boolean) = prefs(c).edit().putBoolean(KEY_VIEWER_WINDOWED, v).apply()
 
     /** Link devices over Wi-Fi Direct when they can't reach each other on a network. On by default. */
     fun wifiDirect(c: Context): Boolean = prefs(c).getBoolean(KEY_WIFI_DIRECT, true)

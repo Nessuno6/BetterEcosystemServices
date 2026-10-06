@@ -1,6 +1,5 @@
 package com.deangelis.notificationsync
 
-import android.content.Context
 import android.content.ContextWrapper
 import android.hardware.display.VirtualDisplay
 import android.media.MediaCodec
@@ -8,73 +7,102 @@ import android.media.MediaCodecInfo
 import android.media.MediaFormat
 import android.net.LocalSocket
 import android.net.LocalSocketAddress
+import android.os.IBinder
 import android.os.Looper
+import android.os.SystemClock
+import android.view.InputDevice
+import android.view.InputEvent
+import android.view.KeyCharacterMap
+import android.view.KeyEvent
+import android.view.MotionEvent
 import android.view.Surface
 import java.io.DataInputStream
 import java.io.DataOutputStream
+import java.io.FileDescriptor
+import java.io.FileInputStream
+import java.io.FileOutputStream
+import java.lang.reflect.Method
 import java.nio.ByteBuffer
 
 /**
- * The privileged half of app casting, run as root through `app_process` (see [AppCastService]).
- * Because it runs as uid 0 — not inside the app sandbox — it can create a window-manager **trusted**
+ * The privileged half of app casting, run through `app_process` as root or as the ADB shell (via
+ * Shizuku) — see [AppCastService]. Outside the app sandbox it can create a window-manager **trusted**
  * virtual display, which a normal app can't, launch the chosen app onto it, encode it, and inject
- * the viewer's touches there. It talks to the app over a local socket; the app relays the encrypted
- * video to the other device and sends back input.
+ * the viewer's touches and keys there. It talks to the app over its stdin/stdout; the app relays the
+ * encrypted video to the other device and sends back input.
  *
- * Args: <width> <height> <dpi> <package> <socketName>.
+ * Args: <width> <height> <dpi> <package> <socketName | "-" for stdin/stdout>.
  * Wire (both directions, length-prefixed with a 1-byte type):
- *   out (here → app): V = [flags:1][pts:8][h264],  R = ready [displayId text]
- *   in  (app → here): T = touch [action:1][x:4][y:4] (display px),  K = key [code:1],  Q = quit
+ *   out (here → app): V = [flags:1][pts:8][h264],  R = ready [displayId text],  Z = new size [w:4][h:4]
+ *   in  (app → here): T = touch [action:1][x:4][y:4] (display px),  K = nav key [code:1],
+ *                     C = key event [action:1][keyCode:4][meta:4],  S = resize [w:4][h:4][dpi:4],
+ *                     I = key frame please,  Q = quit
  */
 object CastServer {
     private const val TYPE_VIDEO = 'V'.code.toByte()
     private const val TYPE_READY = 'R'.code.toByte()
+    private const val TYPE_SIZE = 'Z'.code.toByte()
     private const val TYPE_TOUCH = 'T'.code.toByte()
     private const val TYPE_KEY = 'K'.code.toByte()
+    private const val TYPE_KEYCODE = 'C'.code.toByte()
+    private const val TYPE_RESIZE = 'S'.code.toByte()
     private const val TYPE_QUIT = 'Q'.code.toByte()
     private const val TYPE_KEYFRAME = 'I'.code.toByte()
 
     // DisplayManager flags, including hidden ones, for an independent, controllable new display.
     private const val FLAG_PUBLIC = 1 shl 0
-    private const val FLAG_OWN_CONTENT_ONLY = 1 shl 3
     private const val FLAG_TRUSTED = 1 shl 10
-    private const val FLAG_OWN_DISPLAY_GROUP = 1 shl 11
     private const val FLAG_ALWAYS_UNLOCKED = 1 shl 12
-    private const val FLAG_OWN_FOCUS = 1 shl 14
+
+    /** WindowManager.DISPLAY_IME_POLICY_LOCAL: the keyboard shows on the display itself. */
+    private const val IME_POLICY_LOCAL = 0
 
     @Volatile private var running = true
+    /** The encoder currently feeding the display; replaced when the viewer's window changes size. */
     @Volatile private var encoder: MediaCodec? = null
+    private var encoderSurface: Surface? = null
+    private lateinit var display: VirtualDisplay
+    private lateinit var out: DataOutputStream
     private var displayId = -1
     private var pkg = ""
+    private var width = 0
+    private var height = 0
+    private var dpi = 0
 
     @JvmStatic
     fun main(args: Array<String>) {
         if (Looper.getMainLooper() == null) Looper.prepareMainLooper()
-        val w = args[0].toInt(); val h = args[1].toInt(); val dpi = args[2].toInt()
+        val w = args[0].toInt(); val h = args[1].toInt(); val d = args[2].toInt()
         pkg = args[3]; val socketName = args[4]
-        log("starting ${w}x$h dpi=$dpi pkg=$pkg")
+        log("starting ${w}x$h dpi=$d pkg=$pkg uid=${android.os.Process.myUid()}")
 
-        val socket = LocalSocket()
-        socket.connect(LocalSocketAddress(socketName, LocalSocketAddress.Namespace.ABSTRACT))
-        val out = DataOutputStream(socket.outputStream.buffered(64 * 1024))
-        val input = DataInputStream(socket.inputStream)
+        // "-": the app talks to us over stdin/stdout (the only way under Shizuku, see AppCastService).
+        // Nothing else may write to stdout, so System.out goes to the log (stderr) from here on.
+        val socket = if (socketName == "-") null else LocalSocket().apply {
+            connect(LocalSocketAddress(socketName, LocalSocketAddress.Namespace.ABSTRACT))
+        }
+        val rawOut = socket?.outputStream ?: FileOutputStream(FileDescriptor.out)
+        val rawIn = socket?.inputStream ?: FileInputStream(FileDescriptor.`in`)
+        System.setOut(System.err)
+        out = DataOutputStream(rawOut.buffered(64 * 1024))
+        val input = DataInputStream(rawIn.buffered(16 * 1024))
 
         val codec = MediaCodec.createEncoderByType(MediaFormat.MIMETYPE_VIDEO_AVC)
-        encoder = codec
         val surface = configureEncoder(codec, w, h)
-        val display = createTrustedDisplay(w, h, dpi, surface)
+        encoder = codec; encoderSurface = surface
+        width = w; height = h; dpi = d
+        display = createTrustedDisplay(w, h, d, surface)
         displayId = display.display.displayId
         log("trusted display #$displayId")
-        send(out, TYPE_READY, displayId.toString().toByteArray())
+        // The keyboard for apps on this display opens on it (so it's streamed with the app), not on
+        // this device's own screen, which is Android's default for virtual displays.
+        runCatching { setImePolicy(displayId, IME_POLICY_LOCAL) }.onFailure { log("IME policy: $it") }
+        send(TYPE_READY, displayId.toString().toByteArray())
 
         launchApp(displayId)
+        startPump(codec)
 
-        // Encoder output → socket.
-        val outThread = Thread { pump(codec, out) }
-        outThread.isDaemon = true
-        outThread.start()
-
-        // Socket input → root input injection, until the app quits or disconnects.
+        // Socket input → input injection, until the app quits or disconnects.
         try {
             while (running) {
                 val len = input.readInt()
@@ -84,6 +112,8 @@ object CastServer {
                 when (type) {
                     TYPE_TOUCH -> onTouch(body)
                     TYPE_KEY -> onKey(body)
+                    TYPE_KEYCODE -> onKeyCode(body)
+                    TYPE_RESIZE -> onResize(body)
                     TYPE_KEYFRAME -> requestKeyFrame()
                     TYPE_QUIT -> break
                 }
@@ -91,11 +121,11 @@ object CastServer {
         } catch (_: Exception) {
         } finally {
             running = false
-            runCatching { codec.stop() }
-            runCatching { codec.release() }
+            encoder?.let { runCatching { it.stop() }; runCatching { it.release() } }
             runCatching { display.release() }
             runCatching { exec("am force-stop $pkg") }
-            runCatching { socket.close() }
+            runCatching { socket?.close() }
+            runCatching { out.close() }
             log("stopped")
         }
     }
@@ -110,6 +140,9 @@ object CastServer {
             setInteger(MediaFormat.KEY_I_FRAME_INTERVAL, 2)
             setLong(MediaFormat.KEY_REPEAT_PREVIOUS_FRAME_AFTER, 100_000)
             setInteger(MediaFormat.KEY_MAX_B_FRAMES, 0)
+            // Encode each frame as soon as it's drawn rather than batching for efficiency.
+            setInteger(MediaFormat.KEY_PRIORITY, 0)
+            setInteger(MediaFormat.KEY_LATENCY, 1)
             // Stream headers on every key frame, so a viewer that joins late can always start.
             setInteger(MediaFormat.KEY_PREPEND_HEADER_TO_SYNC_FRAMES, 1)
         }
@@ -127,8 +160,8 @@ object CastServer {
 
     /**
      * Creates a window-manager trusted virtual display via hidden APIs (DisplayManagerGlobal +
-     * VirtualDisplayConfig). Only a privileged uid may set the TRUSTED flag, which is why this runs
-     * as root. All reflection, since these classes aren't in the SDK.
+     * VirtualDisplayConfig). Only a privileged uid (root, or the shell's ADD_TRUSTED_DISPLAY) may set
+     * the TRUSTED flag. All reflection, since these classes aren't in the SDK.
      */
     private fun createTrustedDisplay(w: Int, h: Int, dpi: Int, surface: Surface): VirtualDisplay {
         val flags = FLAG_PUBLIC or FLAG_TRUSTED or FLAG_ALWAYS_UNLOCKED
@@ -140,16 +173,22 @@ object CastServer {
         builderClass.getMethod("setFlags", Int::class.java).invoke(builder, flags)
         builderClass.getMethod("setSurface", Surface::class.java).invoke(builder, surface)
         val config = builderClass.getMethod("build").invoke(builder)
-        val configClass = Class.forName("android.hardware.display.VirtualDisplayConfig")
 
         val dmgClass = Class.forName("android.hardware.display.DisplayManagerGlobal")
         val dmg = dmgClass.getMethod("getInstance").invoke(null)
-        val mpClass = Class.forName("android.media.projection.MediaProjection")
-        val callbackClass = Class.forName("android.hardware.display.VirtualDisplay\$Callback")
         // createVirtualDisplay(Context, MediaProjection, VirtualDisplayConfig, Callback, Handler|Executor)
         val method = dmgClass.methods.first { it.name == "createVirtualDisplay" && it.parameterTypes.size == 5 }
-        val lastParam = method.parameterTypes[4]
-        return method.invoke(dmg, FakeContext(), null, config, null, if (lastParam == android.os.Handler::class.java) null else null) as VirtualDisplay
+        return method.invoke(dmg, FakeContext(), null, config, null, null) as VirtualDisplay
+    }
+
+    /** IWindowManager.setDisplayImePolicy(displayId, policy), a hidden system call. */
+    private fun setImePolicy(displayId: Int, policy: Int) {
+        val binder = Class.forName("android.os.ServiceManager")
+            .getMethod("getService", String::class.java).invoke(null, "window") as IBinder
+        val wm = Class.forName("android.view.IWindowManager\$Stub")
+            .getMethod("asInterface", IBinder::class.java).invoke(null, binder)
+        wm.javaClass.getMethod("setDisplayImePolicy", Int::class.java, Int::class.java).invoke(wm, displayId, policy)
+        log("keyboard shows on #$displayId")
     }
 
     private fun requestKeyFrame() = runCatching {
@@ -164,14 +203,43 @@ object CastServer {
         exec("am start --display $displayId -n $target")
     }
 
+    // ------------------------------------------------------------------ resizing
+
+    private fun onResize(body: ByteArray) {
+        val b = ByteBuffer.wrap(body)
+        val w = b.int; val h = b.int; val d = b.int
+        if (w < 64 || h < 64 || d < 60 || (w == width && h == height && d == dpi)) return
+        log("resize to ${w}x$h dpi=$d")
+        val codec = runCatching { MediaCodec.createEncoderByType(MediaFormat.MIMETYPE_VIDEO_AVC) }.getOrNull() ?: return
+        val surface = runCatching { configureEncoder(codec, w, h) }
+            .onFailure { log("encoder at ${w}x$h: $it"); codec.release() }.getOrNull() ?: return
+        val old = encoder
+        val oldSurface = encoderSurface
+        display.resize(w, h, d)
+        display.surface = surface
+        // From here on only the new encoder's frames go out, after the new size.
+        synchronized(out) {
+            encoder = codec; encoderSurface = surface
+            width = w; height = h; dpi = d
+            runCatching { writeFrame(TYPE_SIZE, ByteBuffer.allocate(8).putInt(w).putInt(h).array()) }
+        }
+        startPump(codec)
+        old?.let { runCatching { it.stop() }; runCatching { it.release() } }
+        oldSurface?.release()
+    }
+
     // ------------------------------------------------------------------ streaming
 
-    private fun pump(codec: MediaCodec, out: DataOutputStream) {
+    private fun startPump(codec: MediaCodec) =
+        Thread { pump(codec) }.apply { isDaemon = true; name = "cast-pump" }.start()
+
+    /** Encoder output → socket, while [codec] is still the current encoder. */
+    private fun pump(codec: MediaCodec) {
         val info = MediaCodec.BufferInfo()
-        while (running) {
+        while (running && encoder === codec) {
             val index = try { codec.dequeueOutputBuffer(info, 100_000) } catch (_: Exception) { break }
             if (index < 0) continue
-            val buf = codec.getOutputBuffer(index)
+            val buf = runCatching { codec.getOutputBuffer(index) }.getOrNull()
             if (buf != null && info.size > 0) {
                 buf.position(info.offset); buf.limit(info.offset + info.size)
                 val config = info.flags and MediaCodec.BUFFER_FLAG_CODEC_CONFIG != 0
@@ -180,41 +248,107 @@ object CastServer {
                 val frame = ByteBuffer.allocate(9 + data.size)
                     .put(((if (config) 1 else 0) or (if (key) 2 else 0)).toByte())
                     .putLong(info.presentationTimeUs).put(data).array()
-                synchronized(out) { runCatching { writeFrame(out, TYPE_VIDEO, frame) } }
+                synchronized(out) {
+                    if (encoder === codec) runCatching { writeFrame(TYPE_VIDEO, frame) }
+                }
             }
             runCatching { codec.releaseOutputBuffer(index, false) }
         }
     }
 
-    private fun send(out: DataOutputStream, type: Byte, body: ByteArray) =
-        synchronized(out) { writeFrame(out, type, body) }
+    private fun send(type: Byte, body: ByteArray) = synchronized(out) { writeFrame(type, body) }
 
-    private fun writeFrame(out: DataOutputStream, type: Byte, body: ByteArray) {
+    private fun writeFrame(type: Byte, body: ByteArray) {
         out.writeInt(body.size + 1); out.writeByte(type.toInt()); out.write(body); out.flush()
     }
 
     // ------------------------------------------------------------------ input
 
-    private var downX = 0; private var downY = 0; private var downAt = 0L
+    /**
+     * Input goes straight into the system's input queue for our display — the same path a real
+     * touchscreen uses — so drags and scrolls follow the finger live. (`input tap`/`swipe` would start a
+     * new process per gesture and only replay it once the finger lifts.)
+     */
+    private val injector: Pair<Any, Method>? by lazy {
+        runCatching {
+            val cls = Class.forName("android.hardware.input.InputManagerGlobal")
+            val im = cls.getMethod("getInstance").invoke(null)!!
+            im to cls.getMethod("injectInputEvent", InputEvent::class.java, Int::class.java)
+        }.recoverCatching {
+            val im = Class.forName("android.hardware.input.InputManager").getMethod("getInstance").invoke(null)!!
+            im to im.javaClass.getMethod("injectInputEvent", InputEvent::class.java, Int::class.java)
+        }.onFailure { log("no input injection: $it") }.getOrNull()
+    }
+
+    private val setDisplayId: Method? by lazy {
+        runCatching { InputEvent::class.java.getMethod("setDisplayId", Int::class.java) }.getOrNull()
+    }
+
+    /** Injects [e] on our display without waiting for it to be handled. */
+    private fun inject(e: InputEvent): Boolean {
+        val (im, m) = injector ?: return false
+        return runCatching {
+            setDisplayId?.invoke(e, displayId)
+            m.invoke(im, e, 0) as Boolean // INJECT_INPUT_EVENT_MODE_ASYNC
+        }.getOrDefault(false)
+    }
+
+    private var downAt = 0L
+    private var downX = 0
+    private var downY = 0
+    private var pointerDown = false
+
+    private val pointerProps = arrayOf(MotionEvent.PointerProperties().apply { id = 0; toolType = MotionEvent.TOOL_TYPE_FINGER })
+    private val pointerCoords = arrayOf(MotionEvent.PointerCoords().apply { pressure = 1f; size = 1f })
 
     private fun onTouch(body: ByteArray) {
         val b = ByteBuffer.wrap(body)
-        val action = b.get(); val x = b.int; val y = b.int
-        when (action.toInt()) {
-            0 -> { downX = x; downY = y; downAt = System.currentTimeMillis() } // down
-            2 -> { // up: a tap or a swipe
-                val ms = (System.currentTimeMillis() - downAt).coerceIn(50, 3000)
-                val moved = maxOf(Math.abs(x - downX), Math.abs(y - downY)) > 24
-                exec(if (moved || ms > 400) "input -d $displayId swipe $downX $downY $x $y $ms" else "input -d $displayId tap $x $y")
-            }
+        val action = b.get().toInt(); val x = b.int; val y = b.int
+        val now = SystemClock.uptimeMillis()
+        val motion = when (action) {
+            0 -> { downAt = now; downX = x; downY = y; pointerDown = true; MotionEvent.ACTION_DOWN }
+            1 -> if (pointerDown) MotionEvent.ACTION_MOVE else return
+            2 -> if (pointerDown) { pointerDown = false; MotionEvent.ACTION_UP } else return
+            else -> return
+        }
+        pointerCoords[0].x = x.toFloat(); pointerCoords[0].y = y.toFloat()
+        val e = MotionEvent.obtain(
+            downAt, now, motion, 1, pointerProps, pointerCoords, 0, 0, 1f, 1f,
+            0, 0, InputDevice.SOURCE_TOUCHSCREEN, 0,
+        )
+        val ok = inject(e)
+        e.recycle()
+        // No injection available on this Android version: replay the gesture the slow way, at the end.
+        if (!ok && motion == MotionEvent.ACTION_UP) {
+            val ms = (now - downAt).coerceIn(50, 3000)
+            val moved = maxOf(Math.abs(x - downX), Math.abs(y - downY)) > 24
+            exec(if (moved || ms > 400) "input -d $displayId swipe $downX $downY $x $y $ms" else "input -d $displayId tap $x $y")
         }
     }
 
     private fun onKey(body: ByteArray) {
-        val key = when (body[0].toInt()) { 1 -> "KEYCODE_HOME"; 2 -> "KEYCODE_APP_SWITCH"; else -> "KEYCODE_BACK" }
         // Home on the cast display would hide the app; bring it back instead.
-        if (body[0].toInt() == 1) launchApp(displayId) else exec("input -d $displayId keyevent $key")
+        if (body[0].toInt() == 1) return launchApp(displayId)
+        val code = if (body[0].toInt() == 2) KeyEvent.KEYCODE_APP_SWITCH else KeyEvent.KEYCODE_BACK
+        if (!pressKey(code, 0)) exec("input -d $displayId keyevent $code")
     }
+
+    /** A key typed on the viewer's hardware keyboard. */
+    private fun onKeyCode(body: ByteArray) {
+        val b = ByteBuffer.wrap(body)
+        val action = b.get().toInt(); val code = b.int; val meta = b.int
+        val now = SystemClock.uptimeMillis()
+        inject(keyEvent(now, now, action, code, meta))
+    }
+
+    private fun pressKey(code: Int, meta: Int): Boolean {
+        val now = SystemClock.uptimeMillis()
+        return inject(keyEvent(now, now, KeyEvent.ACTION_DOWN, code, meta)) &&
+            inject(keyEvent(now, SystemClock.uptimeMillis(), KeyEvent.ACTION_UP, code, meta))
+    }
+
+    private fun keyEvent(down: Long, at: Long, action: Int, code: Int, meta: Int) =
+        KeyEvent(down, at, action, code, 0, meta, KeyCharacterMap.VIRTUAL_KEYBOARD, 0, 0, InputDevice.SOURCE_KEYBOARD)
 
     // ------------------------------------------------------------------ util
 

@@ -34,7 +34,6 @@ import org.json.JSONObject
 import java.net.InetSocketAddress
 import java.net.ServerSocket
 import java.nio.ByteBuffer
-import java.util.concurrent.LinkedBlockingQueue
 import java.util.concurrent.TimeUnit
 import kotlin.math.max
 import kotlin.math.min
@@ -58,7 +57,6 @@ class ScreenShareService : Service() {
         private const val CONNECT_TIMEOUT_MS = 30_000L
 
         /** Frames waiting to be sent beyond which non-key frames are dropped, so lag doesn't build up. */
-        private const val MAX_QUEUED_FRAMES = 12
 
         private const val SAMPLE_RATE = 48_000
 
@@ -83,11 +81,13 @@ class ScreenShareService : Service() {
     private var server: ServerSocket? = null
     @Volatile private var stream: ScreenStream? = null
     @Volatile private var finished = false
-    private var rootShell: Root.Shell? = null
+    private var rootShell: Privileged.Shell? = null
 
     private val codecThread = HandlerThread("screen-codec").apply { start() }
     private val codecHandler = Handler(codecThread.looper)
-    private val outbox = LinkedBlockingQueue<Pair<Byte, ByteArray>>()
+    private val outbox = StreamOutbox { requestKeyFrame() }
+    /** Holding [Privileged.holdLowLatencyWifi] while a viewer is connected. */
+    @Volatile private var lowLatency = false
 
     /** Encoded size and the screen size it was made from. */
     private var width = 0
@@ -251,11 +251,9 @@ class ScreenShareService : Service() {
 
     private fun queueVideo(flags: Int, ptsUs: Long, data: ByteArray) {
         if (stream == null) return
-        val key = flags != 0
-        // Falling behind (slow link): drop in-between frames, never headers or key frames.
-        if (!key && outbox.size > MAX_QUEUED_FRAMES) return
+        // Falling behind (slow link): the outbox drops in-between frames and asks for a key frame.
         val body = ByteBuffer.allocate(9 + data.size).put(flags.toByte()).putLong(ptsUs).put(data).array()
-        outbox.offer(ScreenStream.VIDEO to body)
+        outbox.video(flags, body)
     }
 
     // ------------------------------------------------------------------ audio
@@ -289,7 +287,7 @@ class ScreenShareService : Service() {
                 val n = rec.read(chunk, 0, chunk.size)
                 if (n <= 0) { if (finished) break else continue }
                 // Audio is small; drop it only when far behind.
-                if (stream != null && outbox.size < MAX_QUEUED_FRAMES * 4) outbox.offer(ScreenStream.AUDIO to chunk.copyOf(n))
+                if (stream != null && outbox.size < 16) outbox.offer(ScreenStream.AUDIO, chunk.copyOf(n))
             }
         }, "screen-audio").start()
     }
@@ -309,7 +307,7 @@ class ScreenShareService : Service() {
                 return@Thread
             }
             val crypto = SyncEngine.cryptoOrNull() ?: return@Thread finish(tellPeer = false)
-            socket.tcpNoDelay = true
+            StreamOutbox.tune(socket)
             val s = ScreenStream(socket, crypto)
             try {
                 socket.soTimeout = 10_000
@@ -326,9 +324,10 @@ class ScreenShareService : Service() {
             }
             runCatching { ss.close() }
             stream = s
+            if (!finished) { lowLatency = true; Privileged.holdLowLatencyWifi(this) }
             Log.i(TAG, "viewer connected from ${socket.inetAddress}")
             sendConfig()
-            codecConfig?.let { outbox.offer(ScreenStream.VIDEO to ByteBuffer.allocate(9 + it.size).put(1).putLong(0).put(it).array()) }
+            codecConfig?.let { outbox.video(1, ByteBuffer.allocate(9 + it.size).put(1).putLong(0).put(it).array()) }
             requestKeyFrame()
             Thread({ writeLoop(s) }, "screen-writer").start()
             readLoop(s)
@@ -338,19 +337,16 @@ class ScreenShareService : Service() {
 
     private fun sendConfig() {
         val s = stream ?: return
-        val control = SyncPrefs.useRoot(this) || RemoteControlService.instance != null
+        val control = Privileged.enabled(this) || RemoteControlService.instance != null
         val body = JSONObject().put("w", width).put("h", height)
             .put("audio", audio != null).put("control", control)
             .toString().toByteArray()
-        outbox.offer(ScreenStream.CONFIG to body)
+        outbox.offer(ScreenStream.CONFIG, body)
     }
 
     private fun writeLoop(s: ScreenStream) {
         try {
-            while (!finished) {
-                val (type, body) = outbox.poll(500, TimeUnit.MILLISECONDS) ?: continue
-                s.write(type, body)
-            }
+            outbox.drain(s) { finished }
         } catch (e: Exception) {
             if (!finished) Log.w(TAG, "viewer gone", e)
             finish(tellPeer = true)
@@ -369,7 +365,7 @@ class ScreenShareService : Service() {
                     ScreenStream.KEY -> key(f.body[0])
                     ScreenStream.END -> break
                     ScreenStream.HELLO -> { // the viewer restarted its decoder: headers and a key frame again
-                        codecConfig?.let { outbox.offer(ScreenStream.VIDEO to ByteBuffer.allocate(9 + it.size).put(1).putLong(0).put(it).array()) }
+                        codecConfig?.let { outbox.video(1, ByteBuffer.allocate(9 + it.size).put(1).putLong(0).put(it).array()) }
                         requestKeyFrame()
                     }
                 }
@@ -382,11 +378,11 @@ class ScreenShareService : Service() {
 
     // ------------------------------------------------------------------ control
 
-    private fun root(): Root.Shell? {
-        if (!SyncPrefs.useRoot(this)) return null
+    private fun root(): Privileged.Shell? {
+        if (!Privileged.enabled(this)) return null
         val sh = rootShell
         if (sh != null && sh.alive) return sh
-        return Root.Shell().also { rootShell = it }
+        return Privileged.Shell(this).also { rootShell = it }
     }
 
     /** Where and when the current touch went down, for the root fallback (tap or swipe at the end). */
@@ -426,10 +422,10 @@ class ScreenShareService : Service() {
 
     /** With root, switch on the remote-control accessibility service, so touches are replayed live. */
     private fun enableControlWithRoot() {
-        if (!SyncPrefs.useRoot(this) || RemoteControlService.enabled(this)) return
+        if (!Privileged.enabled(this) || RemoteControlService.enabled(this)) return
         val me = android.content.ComponentName(this, RemoteControlService::class.java).flattenToString()
         Thread {
-            Root.run(
+            Privileged.run(this,
                 "s=\$(settings get secure enabled_accessibility_services); " +
                     "case \"\$s\" in *$me*) ;; null|'') settings put secure enabled_accessibility_services $me ;; " +
                     "*) settings put secure enabled_accessibility_services \"\$s:$me\" ;; esac; " +
@@ -447,6 +443,7 @@ class ScreenShareService : Service() {
             finished = true
         }
         Log.i(TAG, "sharing ended")
+        if (lowLatency) Privileged.releaseLowLatencyWifi(this)
         stream?.let { s -> Thread { runCatching { s.write(ScreenStream.END, ByteArray(0)) }; s.close() }.start() }
         runCatching { server?.close() }
         runCatching { getSystemService(DisplayManager::class.java).unregisterDisplayListener(displayListener) }

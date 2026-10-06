@@ -1,14 +1,21 @@
 package com.deangelis.notificationsync
 
+import android.app.ActivityOptions
 import android.content.Context
 import android.content.Intent
+import android.graphics.Rect
 import android.media.AudioAttributes
 import android.media.AudioFormat
 import android.media.AudioTrack
 import android.media.MediaCodec
 import android.media.MediaFormat
+import android.net.wifi.WifiManager
 import android.os.Bundle
+import android.os.Handler
+import android.os.Looper
 import android.util.Log
+import android.view.InputDevice
+import android.view.KeyEvent
 import android.view.SurfaceHolder
 import android.view.SurfaceView
 import android.view.WindowManager
@@ -23,6 +30,7 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
@@ -41,6 +49,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
@@ -55,14 +64,21 @@ import java.util.concurrent.Executors
 import java.util.concurrent.LinkedBlockingQueue
 import java.util.concurrent.TimeUnit
 
+/** A cast app: the same viewer in its own window, so it can be open next to a mirrored screen. */
+class CastViewerActivity : ScreenViewerActivity()
+
 /**
  * Shows another device's screen, live, with its sound; touches here and the Back / Home / Recents
  * buttons are sent back to control it. Closing this ends the session on both devices.
+ *
+ * A cast app ([CastViewerActivity]) also sends this window's size, so the app is laid out for it
+ * and follows when the window is resized, and passes typing on a hardware keyboard through.
  */
-class ScreenViewerActivity : ComponentActivity() {
+open class ScreenViewerActivity : ComponentActivity() {
     companion object {
         private const val TAG = "ScreenViewer"
-        @Volatile private var current: ScreenViewerActivity? = null
+        @Volatile private var currentMirror: ScreenViewerActivity? = null
+        @Volatile private var currentCast: ScreenViewerActivity? = null
 
         /** Viewer for a screen-mirroring session. */
         fun intent(ctx: Context, s: ScreenMirror.Session, port: Int): Intent =
@@ -70,33 +86,82 @@ class ScreenViewerActivity : ComponentActivity() {
 
         /** Viewer for either a mirroring session or a cast app ([cast] = true, [title] = the app's name). */
         fun intent(ctx: Context, id: String, peer: String, peerName: String, port: Int, cast: Boolean, title: String?): Intent =
-            Intent(ctx, ScreenViewerActivity::class.java)
+            Intent(ctx, if (cast) CastViewerActivity::class.java else ScreenViewerActivity::class.java)
                 .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
                 .putExtra("peer", peer).putExtra("name", peerName).putExtra("session", id)
                 .putExtra("port", port).putExtra("cast", cast).putExtra("title", title)
 
+        /**
+         * Opens a viewer [intent], in a pop-up window when that's the setting. With root or Shizuku it's
+         * started the way `am start` does, which can open a real pop-up window and works from the
+         * background too; otherwise as a normal start with window bounds. Returns false if Android
+         * refused (e.g. we're in the background without privileges).
+         */
+        fun open(ctx: Context, intent: Intent): Boolean {
+            val windowed = SyncPrefs.viewerWindowed(ctx)
+            if (Privileged.enabled(ctx)) {
+                val command = amStart(ctx, intent, windowed)
+                if (Looper.myLooper() == Looper.getMainLooper()) {
+                    Thread { if (!Privileged.run(ctx, command)) runCatching { ctx.startActivity(intent, launchOptions(ctx)) } }.start()
+                    return true
+                }
+                if (Privileged.run(ctx, command)) return true
+            }
+            return runCatching { ctx.startActivity(intent, launchOptions(ctx)) }.isSuccess
+        }
+
+        /** Options for starting a viewer, e.g. from a notification: a window when that's the setting. */
+        fun launchOptions(ctx: Context): Bundle? {
+            if (!SyncPrefs.viewerWindowed(ctx)) return null
+            val m = ctx.resources.displayMetrics
+            val w = (m.widthPixels * 0.55f).toInt()
+            val h = (m.heightPixels * 0.75f).toInt()
+            val left = (m.widthPixels - w) / 2
+            val top = (m.heightPixels - h) / 2
+            val o = ActivityOptions.makeBasic().setLaunchBounds(Rect(left, top, left + w, top + h))
+            // A pop-up window ("freeform"); hidden in the SDK, so ignored where it isn't allowed.
+            runCatching {
+                ActivityOptions::class.java.getMethod("setLaunchWindowingMode", Int::class.java).invoke(o, 5)
+            }
+            return o.toBundle()
+        }
+
+        private fun amStart(ctx: Context, i: Intent, windowed: Boolean): String {
+            fun q(v: String) = "'" + v.replace("'", "'\\''") + "'"
+            val b = StringBuilder("am start --user current -f 0x10000000 -n ${ctx.packageName}/${i.component!!.className}")
+            if (windowed) b.append(" --windowingMode 5")
+            for (k in listOf("peer", "name", "session", "title")) i.getStringExtra(k)?.let { b.append(" --es $k ${q(it)}") }
+            b.append(" --ei port ${i.getIntExtra("port", 0)}")
+            b.append(" --ez cast ${i.getBooleanExtra("cast", false)}")
+            return b.toString()
+        }
+
         /** How long a cast viewer waits for the next app after its stream ends (switching apps). */
         private const val SWITCH_GRACE_MS = 4_000L
+
+        /** Waits this long after the window stops changing size before resizing the cast app. */
+        private const val RESIZE_SETTLE_MS = 250L
 
         /**
          * [peer] switched its cast to another app: if a cast viewer for it is open, it reconnects to
          * the new session in place. Returns false when there's no such viewer.
          */
         fun switchSession(peer: String, session: String, port: Int, title: String?): Boolean {
-            val a = current ?: return false
-            if (!a.cast || a.peer != peer || a.closing) return false
+            val a = currentCast ?: return false
+            if (a.peer != peer || a.closing) return false
             a.switchTo(session, port, title)
             return true
         }
 
         /** The source ended [session]: close the viewer if it's showing it. */
         fun finishSession(session: String) {
-            val a = current ?: return
-            if (a.sessionId == session) a.runOnUiThread { a.ended("${a.peerName} stopped") }
+            for (a in listOfNotNull(currentMirror, currentCast)) {
+                if (a.sessionId == session) a.runOnUiThread { a.ended("${a.peerName} stopped") }
+            }
         }
     }
 
-    private class Config(val w: Int, val h: Int, val control: Boolean)
+    private class Config(val w: Int, val h: Int, val control: Boolean, val resizable: Boolean)
 
     private lateinit var sessionId: String
     private lateinit var peer: String
@@ -116,6 +181,7 @@ class ScreenViewerActivity : ComponentActivity() {
     @Volatile private var surface: android.view.Surface? = null
     private var audioTrack: AudioTrack? = null
     private val audioQueue = LinkedBlockingQueue<ByteArray>()
+    private var wifiLock: WifiManager.WifiLock? = null
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -126,16 +192,20 @@ class ScreenViewerActivity : ComponentActivity() {
         cast = intent.getBooleanExtra("cast", false)
         title = intent.getStringExtra("title")
         port = intent.getIntExtra("port", 0)
-        current = this
+        if (cast) currentCast = this else currentMirror = this
         if (cast) AppCast.cancelOffer(this)
         if (cast) AppCast.viewerOpened(AppCast.Session(sessionId, peer, peerName, "", title ?: ""))
         else ScreenMirror.viewerOpened(ScreenMirror.Session(sessionId, peer, peerName))
+        setTitle(if (cast) title ?: "App casting" else "$peerName's screen")
         window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
         WindowCompat.setDecorFitsSystemWindows(window, false)
         WindowInsetsControllerCompat(window, window.decorView).apply {
             hide(WindowInsetsCompat.Type.systemBars())
             systemBarsBehavior = WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
         }
+        // Wi-Fi power saving delays packets at random: keep it off while watching.
+        wifiLock = Privileged.lowLatencyLock(this)
+        Privileged.holdLowLatencyWifi(this)
         setContent { Viewer() }
         Thread(::connect, "viewer-net").start()
         Thread(::render, "viewer-render").start()
@@ -143,7 +213,10 @@ class ScreenViewerActivity : ComponentActivity() {
     }
 
     override fun onDestroy() {
-        if (current === this) current = null
+        if (currentCast === this) currentCast = null
+        if (currentMirror === this) currentMirror = null
+        runCatching { wifiLock?.release() }
+        Privileged.releaseLowLatencyWifi(this)
         close(tellPeer = true)
         super.onDestroy()
     }
@@ -153,68 +226,88 @@ class ScreenViewerActivity : ComponentActivity() {
     @Composable
     private fun Viewer() {
         val cfg by config
-        Box(Modifier.fillMaxSize().background(Color.Black), contentAlignment = Alignment.Center) {
-            if (cfg == null) {
-                Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                    CircularProgressIndicator(color = Color.White)
-                    Spacer(Modifier.height(16.dp))
-                    Text(status.value, color = Color.White, style = MaterialTheme.typography.bodyLarge)
-                }
+        if (cast) {
+            // The app gets the whole window above the controls, and is resized to fill it.
+            Column(Modifier.fillMaxSize().background(Color.Black)) {
+                Box(
+                    Modifier.weight(1f).fillMaxWidth().onSizeChanged { areaChanged(it.width, it.height) },
+                    contentAlignment = Alignment.Center,
+                ) { Picture(cfg) }
+                Controls(cfg, Modifier.align(Alignment.CenterHorizontally).navigationBarsPadding().padding(vertical = 8.dp))
             }
-            val c = cfg
-            Box(
-                Modifier
-                    .then(if (c != null) Modifier.aspectRatio(c.w.toFloat() / c.h) else Modifier.size(1.dp))
-                    .pointerInput(Unit) {
-                        awaitPointerEventScope {
-                            while (true) {
-                                val e = awaitPointerEvent()
-                                val p = e.changes.firstOrNull() ?: continue
-                                val x = p.position.x / size.width
-                                val y = p.position.y / size.height
-                                val action = when {
-                                    p.pressed && !p.previousPressed -> ScreenStream.TOUCH_DOWN
-                                    !p.pressed && p.previousPressed -> ScreenStream.TOUCH_UP
-                                    p.pressed -> ScreenStream.TOUCH_MOVE
-                                    else -> null
-                                }
-                                if (action != null) sendTouch(action, x, y)
-                                p.consume()
+        } else {
+            Box(Modifier.fillMaxSize().background(Color.Black), contentAlignment = Alignment.Center) {
+                Picture(cfg)
+                Controls(cfg, Modifier.align(Alignment.BottomCenter).navigationBarsPadding().padding(bottom = 12.dp))
+            }
+        }
+    }
+
+    @Composable
+    private fun Picture(c: Config?) {
+        if (c == null) {
+            Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                CircularProgressIndicator(color = Color.White)
+                Spacer(Modifier.height(16.dp))
+                Text(status.value, color = Color.White, style = MaterialTheme.typography.bodyLarge)
+            }
+        }
+        Box(
+            Modifier
+                .then(if (c != null) Modifier.aspectRatio(c.w.toFloat() / c.h) else Modifier.size(1.dp))
+                .pointerInput(Unit) {
+                    awaitPointerEventScope {
+                        while (true) {
+                            val e = awaitPointerEvent()
+                            val p = e.changes.firstOrNull() ?: continue
+                            val x = p.position.x / size.width
+                            val y = p.position.y / size.height
+                            val action = when {
+                                p.pressed && !p.previousPressed -> ScreenStream.TOUCH_DOWN
+                                !p.pressed && p.previousPressed -> ScreenStream.TOUCH_UP
+                                p.pressed -> ScreenStream.TOUCH_MOVE
+                                else -> null
                             }
+                            if (action != null) sendTouch(action, x, y)
+                            p.consume()
                         }
-                    },
-            ) {
-                AndroidView(
-                    factory = { ctx ->
-                        SurfaceView(ctx).apply { holder.addCallback(surfaceCallback) }
-                    },
-                    modifier = Modifier.fillMaxSize(),
-                )
-            }
-            // Controls: the other device's Back / Home / Recents, and close.
-            Row(
-                Modifier
-                    .align(Alignment.BottomCenter)
-                    .navigationBarsPadding()
-                    .padding(bottom = 12.dp)
-                    .clip(CircleShape)
-                    .background(Color(0xCC1C1C1E))
-                    .padding(horizontal = 8.dp, vertical = 4.dp),
-                horizontalArrangement = Arrangement.spacedBy(4.dp),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                if (c?.control == true) {
-                    // The navigation buttons in One UI's order, then the notification panel and quick settings.
-                    ControlButton(R.drawable.ic_recents, "Recent apps") { sendKey(ScreenStream.KEY_RECENTS) }
-                    ControlButton(R.drawable.ic_home, "Home") { sendKey(ScreenStream.KEY_HOME) }
-                    ControlButton(R.drawable.ic_back, "Back") { sendKey(ScreenStream.KEY_BACK) }
-                    Box(Modifier.size(width = 1.dp, height = 24.dp).background(Color(0x55FFFFFF)))
+                    }
+                },
+        ) {
+            AndroidView(
+                factory = { ctx ->
+                    SurfaceView(ctx).apply { holder.addCallback(surfaceCallback) }
+                },
+                modifier = Modifier.fillMaxSize(),
+            )
+        }
+    }
+
+    /** The other device's Back / Home / Recents (plus its notification panel when mirroring), and close. */
+    @Composable
+    private fun Controls(c: Config?, modifier: Modifier) {
+        Row(
+            modifier
+                .clip(CircleShape)
+                .background(Color(0xCC1C1C1E))
+                .padding(horizontal = 8.dp, vertical = 4.dp),
+            horizontalArrangement = Arrangement.spacedBy(4.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            if (c?.control == true) {
+                // The navigation buttons in One UI's order, then the notification panel and quick settings.
+                ControlButton(R.drawable.ic_recents, "Recent apps") { sendKey(ScreenStream.KEY_RECENTS) }
+                ControlButton(R.drawable.ic_home, "Home") { sendKey(ScreenStream.KEY_HOME) }
+                ControlButton(R.drawable.ic_back, "Back") { sendKey(ScreenStream.KEY_BACK) }
+                Box(Modifier.size(width = 1.dp, height = 24.dp).background(Color(0x55FFFFFF)))
+                // A cast app has no notification panel of its own: those stay on the other device.
+                if (!cast) {
                     ControlButton(R.drawable.ic_bell, "Notifications") { sendKey(ScreenStream.KEY_NOTIFICATIONS) }
                     ControlButton(R.drawable.ic_quick_settings, "Quick settings") { sendKey(ScreenStream.KEY_QUICK_SETTINGS) }
                     Box(Modifier.size(width = 1.dp, height = 24.dp).background(Color(0x55FFFFFF)))
                 }
-                ControlButton(R.drawable.ic_close, "Stop mirroring") { finish() }
             }
+            ControlButton(R.drawable.ic_close, if (cast) "Stop casting" else "Stop mirroring") { finish() }
         }
     }
 
@@ -237,6 +330,47 @@ class ScreenViewerActivity : ComponentActivity() {
     private fun sendKey(k: Byte) {
         val s = stream ?: return
         out.execute { runCatching { s.write(ScreenStream.KEY, byteArrayOf(k)) } }
+    }
+
+    /** A cast app gets what's typed on a hardware keyboard; the volume and system keys stay here. */
+    override fun dispatchKeyEvent(event: KeyEvent): Boolean {
+        val s = stream
+        val physical = event.device?.let { !it.isVirtual && it.supportsSource(InputDevice.SOURCE_KEYBOARD) } == true
+        if (!cast || s == null || config.value?.control != true || !physical || event.isSystem && event.keyCode != KeyEvent.KEYCODE_BACK) {
+            return super.dispatchKeyEvent(event)
+        }
+        if (event.action != KeyEvent.ACTION_DOWN && event.action != KeyEvent.ACTION_UP) return true
+        val body = ByteBuffer.allocate(9).put(event.action.toByte()).putInt(event.keyCode).putInt(event.metaState).array()
+        out.execute { runCatching { s.write(ScreenStream.KEYCODE, body) } }
+        return true
+    }
+
+    // ------------------------------------------------------------------ window size (cast)
+
+    private val ui = Handler(Looper.getMainLooper())
+    @Volatile private var areaW = 0
+    @Volatile private var areaH = 0
+    /** The size last asked of the other device, so the same one isn't sent again. */
+    @Volatile private var sentSize = 0L
+
+    private val sendSize = Runnable { sendResize(force = false) }
+
+    private fun areaChanged(w: Int, h: Int) {
+        if (w == areaW && h == areaH) return
+        areaW = w; areaH = h
+        ui.removeCallbacks(sendSize)
+        ui.postDelayed(sendSize, RESIZE_SETTLE_MS)
+    }
+
+    /** Asks the cast to fit this window (after a resize, or [force] on a new connection). */
+    private fun sendResize(force: Boolean) {
+        val s = stream ?: return
+        if (!cast || config.value?.resizable != true || areaW <= 0 || areaH <= 0) return
+        val key = (areaW.toLong() shl 32) or areaH.toLong()
+        if (!force && key == sentSize) return
+        sentSize = key
+        val body = ByteBuffer.allocate(12).putInt(areaW).putInt(areaH).putInt(resources.displayMetrics.densityDpi).array()
+        out.execute { runCatching { s.write(ScreenStream.RESIZE, body) } }
     }
 
     // ------------------------------------------------------------------ surface + decoder
@@ -273,8 +407,7 @@ class ScreenViewerActivity : ComponentActivity() {
         }
         // The stream headers may have arrived before this decoder existed: give them to it first.
         lastHeaders?.let { feed(it) }
-        val s = stream ?: return
-        out.execute { runCatching { s.write(ScreenStream.HELLO, JSONObject().put("session", sessionId).toString().toByteArray()) } }
+        askKeyFrame(force = true)
     }
 
     private fun stopDecoder() = synchronized(decoderLock) { stopDecoderLocked() }
@@ -287,8 +420,18 @@ class ScreenViewerActivity : ComponentActivity() {
     /** The latest stream headers (SPS/PPS), kept for a decoder that starts after they were sent. */
     @Volatile private var lastHeaders: ByteArray? = null
 
-    /** A (re)started decoder can only begin at a key frame. */
+    /** A (re)started decoder, or one that had to skip a frame, can only go on from a key frame. */
     @Volatile private var needKeyFrame = true
+    @Volatile private var askedKeyFrameAt = 0L
+
+    /** Asks the sharer for headers and a key frame (HELLO does that), at most a few times a second. */
+    private fun askKeyFrame(force: Boolean) {
+        val now = System.currentTimeMillis()
+        if (!force && now - askedKeyFrameAt < 300) return
+        askedKeyFrameAt = now
+        val s = stream ?: return
+        out.execute { runCatching { s.write(ScreenStream.HELLO, JSONObject().put("session", sessionId).toString().toByteArray()) } }
+    }
 
     private fun feed(body: ByteArray) {
         val b = ByteBuffer.wrap(body)
@@ -304,11 +447,16 @@ class ScreenViewerActivity : ComponentActivity() {
                 if (key) needKeyFrame = false
             }
             val index = runCatching { d.dequeueInputBuffer(if (flags != 0) 100_000 else 20_000) }.getOrDefault(-1)
-            if (index < 0) return // behind: skip this frame
+            if (index < 0) {
+                // Behind: skip this frame. The ones after it can't be decoded without it, so jump
+                // to a fresh key frame rather than show a smeared picture until the next one.
+                if (!headers) { needKeyFrame = true; askKeyFrame(force = false) }
+                return
+            }
             val buf = d.getInputBuffer(index) ?: return
             buf.clear()
             buf.put(body, 9, body.size - 9)
-            val codecFlags = if (flags and 1 != 0) MediaCodec.BUFFER_FLAG_CODEC_CONFIG else 0
+            val codecFlags = if (headers) MediaCodec.BUFFER_FLAG_CODEC_CONFIG else 0
             runCatching { d.queueInputBuffer(index, 0, body.size - 9, pts, codecFlags) }
         }
     }
@@ -358,6 +506,7 @@ class ScreenViewerActivity : ComponentActivity() {
         sessionId = newSession
         port = newPort
         title = newTitle
+        setTitle(newTitle ?: "App casting")
         config.value = null
         status.value = "Opening ${newTitle ?: "the app"}…"
         AppCast.viewerOpened(AppCast.Session(sessionId, peer, peerName, "", title ?: ""))
@@ -381,9 +530,10 @@ class ScreenViewerActivity : ComponentActivity() {
         }
         if (socket == null) return end("Couldn't connect to $peerName")
         if (gen != generation) { socket.close(); return }
-        socket.tcpNoDelay = true
+        StreamOutbox.tune(socket)
         val s = ScreenStream(socket, crypto)
         stream = s
+        sentSize = 0L
         try {
             s.write(ScreenStream.HELLO, JSONObject().put("session", sessionId).toString().toByteArray())
             runOnUiThread { status.value = "Waiting for $peerName…" }
@@ -392,8 +542,15 @@ class ScreenViewerActivity : ComponentActivity() {
                 when (f.type) {
                     ScreenStream.CONFIG -> {
                         val j = JSONObject(String(f.body))
-                        val c = Config(j.getInt("w"), j.getInt("h"), j.optBoolean("control"))
-                        runOnUiThread { config.value = c }
+                        val c = Config(j.getInt("w"), j.getInt("h"), j.optBoolean("control"), j.optBoolean("resizable"))
+                        val old = config.value
+                        // New size: the headers we kept describe the old picture.
+                        if (old != null && (old.w != c.w || old.h != c.h)) lastHeaders = null
+                        runOnUiThread {
+                            config.value = c
+                            // First picture from a cast: fit it to this window right away.
+                            if (old == null) sendResize(force = true)
+                        }
                         startDecoder(c)
                     }
                     ScreenStream.VIDEO -> feed(f.body)
@@ -425,6 +582,7 @@ class ScreenViewerActivity : ComponentActivity() {
     private fun close(tellPeer: Boolean) {
         if (closing) return
         closing = true
+        ui.removeCallbacksAndMessages(null)
         val s = stream
         out.execute {
             if (tellPeer) runCatching { s?.write(ScreenStream.END, ByteArray(0)) }

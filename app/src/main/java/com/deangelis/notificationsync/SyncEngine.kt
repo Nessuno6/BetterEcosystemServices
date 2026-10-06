@@ -148,9 +148,10 @@ object SyncEngine {
     /** The pairing key, for connections of their own (screen mirroring); null when not paired. */
     fun cryptoOrNull(): Crypto? = crypto
 
-    /** Addresses [id] can be reached at without the internet: same Wi-Fi first, then Wi-Fi Direct. */
+    /** Addresses [id] can be reached at without the internet: Wi-Fi Direct first, then the same Wi-Fi. */
     fun localAddresses(id: String): List<InetAddress> =
-        _status.value.links[id]?.let { listOfNotNull(it.host, it.direct) } ?: emptyList()
+        // Wi-Fi Direct first: when it's up it's a single hop between the devices, without the router.
+        _status.value.links[id]?.let { listOfNotNull(it.direct, it.host) } ?: emptyList()
     private val myServiceName get() = "ns-${crypto!!.groupId}-${myId.take(8)}"
 
     @Synchronized

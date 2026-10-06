@@ -40,10 +40,10 @@ class CaptureConsentActivity : ComponentActivity() {
         val mpm = getSystemService(MediaProjectionManager::class.java)
         // The whole screen: picking a single app is App casting.
         val prompt = mpm.createScreenCaptureIntent(MediaProjectionConfig.createConfigForDefaultDisplay())
-        if (SyncPrefs.useRoot(this)) {
+        if (Privileged.enabled(this)) {
             // Pre-approve this app for screen capture so Android skips its prompt.
             Thread {
-                Root.run("appops set $packageName PROJECT_MEDIA allow")
+                Privileged.run(this, "appops set $packageName PROJECT_MEDIA allow")
                 runOnUiThread { launch(prompt) }
             }.start()
         } else {

@@ -121,7 +121,7 @@ object AppCast {
                 val label = Mirror.appLabel(ctx, pkg)
                 Log.i(TAG, "$name asks to run $pkg here")
                 val s = Session(session, from, name, pkg, label)
-                if (!SyncPrefs.useRoot(ctx)) return failed(s, "needs root on ${deviceSelf(ctx)}", tellPeer = true)
+                if (!Privileged.enabled(ctx)) return failed(s, "needs root or Shizuku on ${deviceSelf(ctx)}", tellPeer = true)
                 AppCastService.start(ctx, s)
             }
             "castOffer" -> {
@@ -135,7 +135,7 @@ object AppCast {
                 // The device you were just watching switched apps: open the new one right away.
                 val switched = from == lastViewedPeer && System.currentTimeMillis() - lastViewedAt < REOPEN_WINDOW_MS
                 if (asked || switched) {
-                    val opened = runCatching { ctx.startActivity(viewer) }.isSuccess
+                    val opened = ScreenViewerActivity.open(ctx, viewer)
                     if (!opened) postOffer(ctx, s, viewer)
                 } else {
                     postOffer(ctx, s, viewer)
@@ -164,7 +164,7 @@ object AppCast {
                 description = "A device is casting one of its apps to this one"
             })
         }
-        val tap = PendingIntent.getActivity(ctx, OFFER_ID, viewer, PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT)
+        val tap = PendingIntent.getActivity(ctx, OFFER_ID, viewer, PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT, ScreenViewerActivity.launchOptions(ctx))
         nm.notify(OFFER_ID, Notification.Builder(ctx, CHANNEL)
             .setSmallIcon(R.drawable.ic_app_casting)
             .setContentTitle("${s.peerName} is casting ${s.appLabel}")

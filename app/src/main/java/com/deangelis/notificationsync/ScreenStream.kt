@@ -28,6 +28,13 @@ class ScreenStream(private val socket: Socket, private val crypto: Crypto) {
         const val KEY: Byte = 6
         /** Either way: the session is over. */
         const val END: Byte = 7
+        /**
+         * Viewer → app caster: [int32 w][int32 h][int32 dpi], the viewer's window in pixels. The cast
+         * display is resized to fit it, so the app lays itself out for the window it's shown in.
+         */
+        const val RESIZE: Byte = 8
+        /** Viewer → app caster: [action byte][int32 keyCode][int32 meta state], from a hardware keyboard. */
+        const val KEYCODE: Byte = 9
 
         const val TOUCH_DOWN: Byte = 0
         const val TOUCH_MOVE: Byte = 1
@@ -77,5 +84,63 @@ class ScreenStream(private val socket: Socket, private val crypto: Crypto) {
     fun writeVideo(flags: Int, ptsUs: Long, data: ByteBuffer) {
         val body = ByteBuffer.allocate(9 + data.remaining()).put(flags.toByte()).putLong(ptsUs).put(data).array()
         write(VIDEO, body)
+    }
+}
+
+/**
+ * What a sharer sends to its viewer, queued so the encoder never waits on the network. When the
+ * link falls behind (a Wi-Fi stall), queued-up video would play late forever after; instead the
+ * in-between frames are dropped and a fresh key frame is asked for, so the picture jumps back to
+ * live. A decoder can't use frames after a gap, so everything up to that key frame is skipped too.
+ */
+class StreamOutbox(private val requestKeyFrame: () -> Unit) {
+    companion object {
+        /** About 70 ms of video at 60 fps: any more queued and the viewer is visibly behind. */
+        private const val MAX_QUEUED_FRAMES = 4
+
+        /**
+         * A small send buffer keeps the backlog here, where it can be dropped, rather than in the
+         * system's socket buffer (megabytes, seconds of video) where it can't. Still several frames.
+         */
+        const val SOCKET_SEND_BUFFER = 128 * 1024
+
+        /** Applies the settings a live stream needs to its socket. */
+        fun tune(socket: java.net.Socket) {
+            socket.tcpNoDelay = true
+            runCatching { socket.sendBufferSize = SOCKET_SEND_BUFFER }
+        }
+    }
+
+    private val queue = java.util.concurrent.LinkedBlockingQueue<Pair<Byte, ByteArray>>()
+    @Volatile private var awaitingKey = false
+    @Volatile private var askedAt = 0L
+
+    /** Video: [flags] 1 = stream headers, 2 = key frame; [body] is the complete VIDEO frame body. */
+    fun video(flags: Int, body: ByteArray) {
+        val headers = flags and 1 != 0
+        val key = flags and 2 != 0
+        if (key) awaitingKey = false
+        if (!headers && !key) {
+            if (awaitingKey || queue.size >= MAX_QUEUED_FRAMES) {
+                awaitingKey = true
+                val now = System.currentTimeMillis()
+                if (now - askedAt > 300) { askedAt = now; requestKeyFrame() }
+                return
+            }
+        }
+        queue.offer(ScreenStream.VIDEO to body)
+    }
+
+    /** Anything else (config, audio…), always in order with the video. */
+    fun offer(type: Byte, body: ByteArray) = queue.offer(type to body)
+
+    val size get() = queue.size
+
+    /** Sends queued frames until [done] or the connection fails (which throws). */
+    fun drain(s: ScreenStream, done: () -> Boolean) {
+        while (!done()) {
+            val (type, body) = queue.poll(500, java.util.concurrent.TimeUnit.MILLISECONDS) ?: continue
+            s.write(type, body)
+        }
     }
 }

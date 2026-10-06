@@ -60,10 +60,10 @@ object ScreenMirror {
 
     private fun startConsent(ctx: Context, s: Session, asked: Boolean) {
         val i = consentIntent(ctx, s, asked)
-        if (SyncPrefs.useRoot(ctx)) {
+        if (Privileged.enabled(ctx)) {
             // Root can open the capture screen from the background, and lets it skip the prompt.
             Thread {
-                if (!Root.run("am start -n ${ctx.packageName}/${CaptureConsentActivity::class.java.name} " +
+                if (!Privileged.run(ctx, "am start -n ${ctx.packageName}/${CaptureConsentActivity::class.java.name} " +
                         "--es peer ${s.peer} --es name '${s.peerName.replace("'", "")}' --es session ${s.id} --ez asked $asked")
                 ) ctx.startActivity(i)
             }.start()
@@ -138,7 +138,7 @@ object ScreenMirror {
             "screenReq" -> {
                 val s = Session(session, from, name)
                 Log.i(TAG, "$name asks to see this screen")
-                if (SyncPrefs.useRoot(ctx)) startConsent(ctx, s, asked = true) else postRequest(ctx, s)
+                if (Privileged.enabled(ctx)) startConsent(ctx, s, asked = true) else postRequest(ctx, s)
             }
             "screenOffer" -> {
                 val s = Session(session, from, name)
@@ -149,7 +149,7 @@ object ScreenMirror {
                 Log.i(TAG, "$name is sharing its screen on port $port")
                 val viewer = ScreenViewerActivity.intent(ctx, s, port)
                 // Open right away when we asked (the app is on screen); otherwise offer it.
-                if (asked) runCatching { ctx.startActivity(viewer) } else postOffer(ctx, s, viewer)
+                if (!asked || !ScreenViewerActivity.open(ctx, viewer)) postOffer(ctx, s, viewer)
             }
             "screenDeny" -> if (_waiting.value?.id == session) {
                 _waiting.value = null
@@ -197,7 +197,7 @@ object ScreenMirror {
     private fun postOffer(ctx: Context, s: Session, viewer: Intent) {
         val nm = ctx.getSystemService(NotificationManager::class.java)
         channel(nm)
-        val tap = PendingIntent.getActivity(ctx, OFFER_ID, viewer, PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT)
+        val tap = PendingIntent.getActivity(ctx, OFFER_ID, viewer, PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT, ScreenViewerActivity.launchOptions(ctx))
         nm.notify(OFFER_ID, Notification.Builder(ctx, CHANNEL)
             .setSmallIcon(R.drawable.ic_screen_mirroring)
             .setContentTitle("${s.peerName} is sharing its screen")
