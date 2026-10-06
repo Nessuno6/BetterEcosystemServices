@@ -127,7 +127,7 @@ internal fun CastingScreen(tick: Int, onBack: () -> Unit, onOpenSettings: () -> 
                             trailing = { com.deangelis.notificationsync.ui.OneUiTextAction("Stop") { AppCast.stopCasting(ctx) } })
                     }
                     viewing?.let { s ->
-                        OneUiRow("Using ${s.appLabel}", summary = "From ${s.peerName} · open full screen", leading = { StatusDot(c.success) })
+                        OneUiRow("Using ${s.appLabel}", summary = "From ${s.peerName} · open in its own window", leading = { StatusDot(c.success) })
                     }
                     waiting?.let { s ->
                         OneUiRow("Waiting for ${s.peerName}", summary = "It needs root or Shizuku to cast the app",

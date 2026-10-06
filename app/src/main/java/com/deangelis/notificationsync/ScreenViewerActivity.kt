@@ -170,6 +170,12 @@ open class ScreenViewerActivity : ComponentActivity() {
     private var title: String? = null
     private var port = 0
     private val config = mutableStateOf<Config?>(null)
+    /**
+     * The same config, set the moment it arrives. [config] only updates once the UI thread gets to
+     * it, so a surface created in between would see no config, while the network thread found no
+     * surface yet: neither would start the decoder and the picture would stay black.
+     */
+    @Volatile private var streamConfig: Config? = null
     private val status = mutableStateOf("Connecting…")
 
     @Volatile private var stream: ScreenStream? = null
@@ -378,7 +384,7 @@ open class ScreenViewerActivity : ComponentActivity() {
     private val surfaceCallback = object : SurfaceHolder.Callback {
         override fun surfaceCreated(h: SurfaceHolder) {
             surface = h.surface
-            config.value?.let { startDecoder(it) }
+            streamConfig?.let { startDecoder(it) }
         }
         override fun surfaceChanged(h: SurfaceHolder, format: Int, w: Int, hgt: Int) {}
         override fun surfaceDestroyed(h: SurfaceHolder) {
@@ -508,6 +514,7 @@ open class ScreenViewerActivity : ComponentActivity() {
         title = newTitle
         setTitle(newTitle ?: "App casting")
         config.value = null
+        streamConfig = null
         status.value = "Opening ${newTitle ?: "the app"}…"
         AppCast.viewerOpened(AppCast.Session(sessionId, peer, peerName, "", title ?: ""))
         Thread({ connect(gen) }, "viewer-net").start()
@@ -543,7 +550,8 @@ open class ScreenViewerActivity : ComponentActivity() {
                     ScreenStream.CONFIG -> {
                         val j = JSONObject(String(f.body))
                         val c = Config(j.getInt("w"), j.getInt("h"), j.optBoolean("control"), j.optBoolean("resizable"))
-                        val old = config.value
+                        val old = streamConfig
+                        streamConfig = c
                         // New size: the headers we kept describe the old picture.
                         if (old != null && (old.w != c.w || old.h != c.h)) lastHeaders = null
                         runOnUiThread {

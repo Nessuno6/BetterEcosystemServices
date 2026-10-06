@@ -6,6 +6,13 @@ object Changelog {
 
     val releases = listOf(
         Release(
+            "3.4.1",
+            listOf(
+                "Fixed: a mirrored screen or cast app could stay black when it opened right away (most often in a pop-up window)",
+                "The Shizuku option no longer keeps saying Shizuku isn't running once it has started",
+            ),
+        ),
+        Release(
             "3.4",
             listOf(
                 "App casting feels much quicker: touches, drags and scrolls now follow your finger live instead of happening after you lift it",

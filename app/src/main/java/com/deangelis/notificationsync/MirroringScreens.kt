@@ -106,7 +106,7 @@ internal fun MirroringScreen(tick: Int, onBack: () -> Unit, onOpenSettings: () -
                     viewing?.let { s ->
                         OneUiRow(
                             title = "Watching ${s.peerName}",
-                            summary = "Its screen is open full screen",
+                            summary = "Its screen is open in its own window",
                             leading = { StatusDot(c.success) },
                         )
                     }

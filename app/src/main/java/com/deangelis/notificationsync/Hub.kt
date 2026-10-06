@@ -456,7 +456,7 @@ internal fun RootDevScreen(service: Service, onBack: () -> Unit) {
     // Shizuku hands this app its connection a moment after it starts: look again then.
     var shizukuTick by remember { mutableIntStateOf(0) }
     DisposableEffect(Unit) {
-        val l = rikka.shizuku.Shizuku.OnBinderReceivedListener { shizukuTick++ }
+        val l = rikka.shizuku.Shizuku.OnBinderReceivedListener { shizukuTick++; shizukuProblem = null }
         val d = rikka.shizuku.Shizuku.OnBinderDeadListener { shizukuTick++ }
         rikka.shizuku.Shizuku.addBinderReceivedListenerSticky(l)
         rikka.shizuku.Shizuku.addBinderDeadListener(d)
