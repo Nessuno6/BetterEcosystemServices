@@ -58,6 +58,25 @@ object MiracastReceiver {
     internal val _error = MutableStateFlow<String?>(null)
     val error: StateFlow<String?> = _error
 
+    /**
+     * The receiver only accepts connections while the Second screen page is open: it starts when the
+     * page shows and stops when it goes, except that a session already under way carries on (its
+     * picture covers the page) and the receiver stops when that ends.
+     */
+    @Volatile var pageVisible = false
+        private set
+
+    fun pageShown(ctx: Context) {
+        pageVisible = true
+        if (_state.value is State.Off && Privileged.enabled(ctx)) start(ctx)
+    }
+
+    fun pageHidden(ctx: Context) {
+        pageVisible = false
+        val s = _state.value
+        if (s !is State.Showing && s !is State.Connecting) stop(ctx)
+    }
+
     fun start(ctx: Context) {
         _error.value = null
         ContextCompat.startForegroundService(ctx, Intent(ctx, ReceiverService::class.java))
@@ -178,6 +197,8 @@ class ReceiverService : Service() {
         Log.i(TAG, "session ended: $why")
         s.close()
         ReceiverActivity.closeAll()
+        // Nobody's on the Second screen page any more: stop accepting connections.
+        if (!finished && !MiracastReceiver.pageVisible) return finish()
         if (!finished) {
             waiting()
             // Stay discoverable for the next time.

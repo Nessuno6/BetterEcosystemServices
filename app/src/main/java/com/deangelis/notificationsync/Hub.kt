@@ -224,6 +224,7 @@ internal fun HomeScreen(tick: Int, onOpen: (Service) -> Unit, onOpenGeneral: () 
                         Service.SecondScreen -> when {
                             receiver is MiracastReceiver.State.Showing -> "Showing ${(receiver as MiracastReceiver.State.Showing).source}" to c.success
                             receiver !is MiracastReceiver.State.Off -> "Ready as a wireless display" to c.primary
+                            rooted -> "Open to use this device as a screen for your PC" to c.primary
                             !rooted -> "Needs Shizuku (Settings → Second screen) or root" to c.textSecondary
                             else -> "Ready" to c.primary
                         }

@@ -6,6 +6,7 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
@@ -38,6 +39,23 @@ internal fun SecondScreenScreen(tick: Int, onBack: () -> Unit, onOpenSettings: (
     val mode = remember(tick) { ReceiverConfig.mode(ctx) }
     val scale = remember(tick) { SyncPrefs.receiverScale(ctx) }
 
+    // Connections are only accepted while this page is on screen.
+    val lifecycle = androidx.lifecycle.compose.LocalLifecycleOwner.current.lifecycle
+    DisposableEffect(lifecycle, privileged) {
+        val observer = androidx.lifecycle.LifecycleEventObserver { _, e ->
+            when (e) {
+                androidx.lifecycle.Lifecycle.Event.ON_START -> MiracastReceiver.pageShown(ctx)
+                androidx.lifecycle.Lifecycle.Event.ON_STOP -> MiracastReceiver.pageHidden(ctx)
+                else -> {}
+            }
+        }
+        lifecycle.addObserver(observer) // replays ON_START if the page is already showing
+        onDispose {
+            lifecycle.removeObserver(observer)
+            MiracastReceiver.pageHidden(ctx)
+        }
+    }
+
     OneUiScreen(
         title = "Second screen",
         navigationIcon = R.drawable.ic_back,
@@ -61,7 +79,7 @@ internal fun SecondScreenScreen(tick: Int, onBack: () -> Unit, onOpenSettings: (
                 OneUiRow(
                     "Wireless display",
                     summary = when (val r = rx) {
-                        MiracastReceiver.State.Off -> rxError ?: "Off"
+                        MiracastReceiver.State.Off -> rxError ?: if (privileged) "Starting…" else "Needs root or Shizuku"
                         MiracastReceiver.State.Starting -> "Starting…"
                         is MiracastReceiver.State.Waiting -> "Ready. On your PC press Win+K and choose ${r.name}"
                         is MiracastReceiver.State.Connecting -> "Connecting…"
@@ -74,8 +92,15 @@ internal fun SecondScreenScreen(tick: Int, onBack: () -> Unit, onOpenSettings: (
                         else -> c.textSecondary
                     },
                     enabled = privileged || on,
-                    onClick = { if (on) MiracastReceiver.stop(ctx) else MiracastReceiver.start(ctx) },
-                    trailing = { OneUiSwitch(on) },
+                    leading = {
+                        com.deangelis.notificationsync.ui.StatusDot(
+                            when (rx) {
+                                is MiracastReceiver.State.Showing -> c.success
+                                MiracastReceiver.State.Off -> c.textSecondary
+                                else -> c.primary
+                            },
+                        )
+                    },
                 )
                 if (rx is MiracastReceiver.State.Showing) {
                     GroupDivider()
@@ -89,7 +114,8 @@ internal fun SecondScreenScreen(tick: Int, onBack: () -> Unit, onOpenSettings: (
         }
         footnote(
             "On a Windows PC press Win+K and choose this device, then pick Extend, Duplicate or Second screen only. " +
-                "Accept the connection here if asked. While it's on, Wi-Fi Direct between your devices pauses.",
+                "This device can only be found while this page is open; a connection keeps going when you leave it. " +
+                "Meanwhile Wi-Fi Direct between your devices pauses.",
             key = "how",
         )
 

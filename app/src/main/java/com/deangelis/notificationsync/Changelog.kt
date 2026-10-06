@@ -6,6 +6,12 @@ object Changelog {
 
     val releases = listOf(
         Release(
+            "3.9.1",
+            listOf(
+                "Second screen only accepts connections while its page is open: no switch to remember, and your PC can't find this device the rest of the time. A connection that's already going carries on after you leave the page",
+            ),
+        ),
+        Release(
             "3.9",
             listOf(
                 "Second screen: choose the resolution your PC uses, from 1080p up to this screen's own (2560 × 1600 on a Galaxy Tab S11), and how large Windows draws things on it (100 to 200 %), in Settings → Second screen",
