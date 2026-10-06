@@ -182,11 +182,23 @@ object WifiDirect {
         }
     }
 
+    /**
+     * The Miracast receiver needs Wi-Fi Direct to itself while it's on (a device has one group at a
+     * time): our links between devices stay off until it gives the radio back.
+     */
+    @Volatile var lent = false
+        private set
+
+    fun lend(on: Boolean) {
+        lent = on
+        refresh()
+    }
+
     /** The setting or the permission changed: re-check whether we can run. */
     fun refresh() = main.post {
         if (!::app.isInitialized || name == null) return@post
         when {
-            !SyncPrefs.wifiDirect(app) -> { leave(); setPhase(Phase.Off) }
+            !SyncPrefs.wifiDirect(app) || lent -> { leave(); setPhase(Phase.Off) }
             !hasPermission(app) -> setPhase(Phase.NoPermission)
             !wifiEnabled -> setPhase(Phase.WifiOff)
             _state.value.phase in setOf(Phase.Off, Phase.NoPermission, Phase.WifiOff) -> setPhase(Phase.Idle)
@@ -353,7 +365,7 @@ object WifiDirect {
 
     private fun canRun(): Boolean = when {
         manager == null || channel == null -> false
-        !SyncPrefs.wifiDirect(app) -> { setPhase(Phase.Off); false }
+        !SyncPrefs.wifiDirect(app) || lent -> { setPhase(Phase.Off); false }
         !hasPermission(app) -> { setPhase(Phase.NoPermission); false }
         !wifiEnabled -> { setPhase(Phase.WifiOff); false }
         else -> true

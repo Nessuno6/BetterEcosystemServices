@@ -6,6 +6,15 @@ object Changelog {
 
     val releases = listOf(
         Release(
+            "3.8",
+            listOf(
+                "Second screen can now turn this device into a wireless display, like Samsung's Second Screen but without needing Samsung: on a Windows PC press Win+K and choose this device, then extend or duplicate your desktop onto it",
+                "Works with anything that casts over Miracast (Windows PCs, many phones). Picture up to 1080p at 60 fps, with the PC's sound",
+                "While it's on, Wi-Fi Direct between your own devices pauses, since a device can only be in one Wi-Fi Direct group at a time",
+                "Needs root or Shizuku on the receiving device",
+            ),
+        ),
+        Release(
             "3.7.1",
             listOf(
                 "Second screen is now a service of its own on Home, with its own settings and developer options, instead of a page inside App casting",

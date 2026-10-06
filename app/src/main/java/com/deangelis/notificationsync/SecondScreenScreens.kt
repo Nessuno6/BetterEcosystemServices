@@ -73,6 +73,47 @@ internal fun SecondScreenScreen(tick: Int, onBack: () -> Unit, onOpenSettings: (
     ) {
         serviceIntro(Service.SecondScreen)
 
+        sectionHeader("Use this device as a second screen")
+        item(key = "receiver") {
+            val rx by MiracastReceiver.state.collectAsState()
+            val rxError by MiracastReceiver.error.collectAsState()
+            val on = rx !is MiracastReceiver.State.Off
+            OneUiGroup {
+                OneUiRow(
+                    "Wireless display",
+                    summary = when (val r = rx) {
+                        MiracastReceiver.State.Off -> rxError ?: "Off"
+                        MiracastReceiver.State.Starting -> "Starting…"
+                        is MiracastReceiver.State.Waiting -> "Ready. On your PC press Win+K and choose ${r.name}"
+                        is MiracastReceiver.State.Connecting -> "Connecting…"
+                        is MiracastReceiver.State.Showing -> "Showing ${r.source} · ${r.width}×${r.height}"
+                    },
+                    summaryColor = when {
+                        rx is MiracastReceiver.State.Showing -> c.success
+                        rx is MiracastReceiver.State.Off && rxError != null -> c.error
+                        on -> c.primary
+                        else -> c.textSecondary
+                    },
+                    enabled = privileged || on,
+                    onClick = { if (on) MiracastReceiver.stop(ctx) else MiracastReceiver.start(ctx) },
+                    trailing = { com.deangelis.notificationsync.ui.OneUiSwitch(on) },
+                )
+                if (rx is MiracastReceiver.State.Showing) {
+                    GroupDivider()
+                    OneUiRow("Disconnect", summary = "Stop showing ${(rx as MiracastReceiver.State.Showing).source}",
+                        onClick = { MiracastReceiver.disconnect() })
+                }
+            }
+        }
+        footnote(
+            "Like Samsung's Second Screen, without Samsung's: a Windows PC (Win+K, then Win+P to extend or " +
+                "duplicate) or any phone with Miracast can use this device as its screen. Accept the connection here " +
+                "if asked. While it's on, Wi-Fi Direct between your devices pauses.",
+            key = "receiver-note",
+        )
+
+        sectionHeader("Show this device's desktop elsewhere")
+
         val err = error ?: castError?.takeIf { onDevice == null && local == null }
         if (busy || err != null) {
             sectionHeader("Now")

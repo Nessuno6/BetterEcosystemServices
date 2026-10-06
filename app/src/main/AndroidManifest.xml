@@ -167,6 +167,30 @@
             android:configChanges="screenSize|smallestScreenSize|screenLayout|orientation|keyboardHidden|density|uiMode"
             android:theme="@style/Theme.NotificationSync.Viewer" />
 
+        <!-- Second screen receiver: this device as a wireless display (Miracast) for a PC or phone. -->
+        <service
+            android:name=".ReceiverService"
+            android:exported="false"
+            android:foregroundServiceType="specialUse">
+            <property
+                android:name="android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE"
+                android:value="Lets this device be used as a wireless display (Miracast receiver)" />
+        </service>
+
+        <receiver
+            android:name=".StopReceiverReceiver"
+            android:exported="false" />
+
+        <activity
+            android:name=".ReceiverActivity"
+            android:exported="false"
+            android:launchMode="singleTask"
+            android:taskAffinity="com.deangelis.notificationsync.receiver"
+            android:label="Second screen"
+            android:resizeableActivity="true"
+            android:configChanges="screenSize|smallestScreenSize|screenLayout|orientation|keyboardHidden|density|uiMode"
+            android:theme="@style/Theme.NotificationSync.Viewer" />
+
         <!-- This device as the remote for a second screen on a TV. -->
         <activity
             android:name=".SecondScreenRemoteActivity"

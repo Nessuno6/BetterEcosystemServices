@@ -76,9 +76,9 @@ enum class Service(
     ),
     SecondScreen(
         "second_screen", "Second screen", R.drawable.ic_second_screen,
-        "A whole second desktop for this device, like Samsung's Second Screen and DeX: open any of its apps " +
-            "in windows on a TV, a monitor or your tablet, over Miracast, Chromecast or Wi-Fi, while this " +
-            "device stays free to use. Needs root or Shizuku.",
+        "Use this device as a wireless display for your PC or phone, like Samsung's Second Screen: extend " +
+            "or duplicate their screen onto it over Miracast. Or show this device's own desktop on a TV, a " +
+            "monitor or your tablet. Needs root or Shizuku.",
         available = true,
     ),
 }
@@ -159,6 +159,7 @@ internal fun HomeScreen(tick: Int, onOpen: (Service) -> Unit, onOpenGeneral: () 
     val mirrorViewing by ScreenMirror.viewing.collectAsState()
     val castCasting by AppCast.casting.collectAsState()
     val secondScreen by SecondScreen.local.collectAsState()
+    val receiver by MiracastReceiver.state.collectAsState()
     val castViewing by AppCast.viewing.collectAsState()
     val rooted = remember(tick) { Privileged.enabled(ctx) }
     val paused = SyncEngine.status.collectAsState().value.paused
@@ -222,6 +223,8 @@ internal fun HomeScreen(tick: Int, onOpen: (Service) -> Unit, onOpenGeneral: () 
                             else -> "Ready" to c.primary
                         }
                         Service.SecondScreen -> when {
+                            receiver is MiracastReceiver.State.Showing -> "Showing ${(receiver as MiracastReceiver.State.Showing).source}" to c.success
+                            receiver !is MiracastReceiver.State.Off -> "Ready as a wireless display" to c.primary
                             castCasting != null && SecondScreen.isDesktop(castCasting) -> "On ${castCasting!!.peerName}" to c.success
                             secondScreen != null -> secondScreen!!.status to (if (secondScreen!!.connected) c.success else c.warning)
                             !rooted -> "Needs Shizuku (Settings → Second screen) or root" to c.textSecondary
