@@ -36,6 +36,9 @@ object WfdSinkTool {
             AttributionSource.Builder(android.os.Process.myUid()).setPackageName("com.android.shell").build()
         override fun getApplicationContext(): Context = this
         override fun getMainLooper(): Looper = Looper.getMainLooper()
+        // Android 17's Wi-Fi Direct asks for the context of the default (physical) device.
+        override fun getDeviceId(): Int = 0
+        override fun createDeviceContext(deviceId: Int): Context = this
         // Not a visual context: Wi-Fi Direct expects exactly this exception from one.
         override fun getDisplay(): android.view.Display = throw UnsupportedOperationException()
     }

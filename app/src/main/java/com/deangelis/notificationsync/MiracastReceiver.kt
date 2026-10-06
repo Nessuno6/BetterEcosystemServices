@@ -357,6 +357,8 @@ class RtspSink(
     private var width = mode.width
     private var height = mode.height
     private var audio = "AAC"
+    /** The source is Windows (it asks about microsoft_* parameters). */
+    private var windows = false
     private var sourceName = "your PC"
 
     private var rtp: DatagramSocket? = null
@@ -453,6 +455,8 @@ class RtspSink(
             "GET_PARAMETER" -> {
                 val asked = m.body.lines().map { it.trim() }.filter { it.isNotEmpty() }
                 if (asked.isEmpty()) return reply(m) // keep-alive
+                // Windows asks about its own extensions.
+                if (asked.any { it.startsWith("microsoft_") }) windows = true
                 reply(m, body = asked.joinToString("") { "$it: ${valueOf(it)}\r\n" })
             }
             "SET_PARAMETER" -> {
@@ -507,7 +511,7 @@ class RtspSink(
 
     /** This display's answer to each parameter the source asks about. */
     private fun valueOf(param: String): String = when (param) {
-        "wfd_video_formats" -> ReceiverConfig.videoFormats(mode)
+        "wfd_video_formats" -> ReceiverConfig.videoFormats(mode, windows)
         "wfd2_video_formats" -> ReceiverConfig.video2Formats(mode)
         "wfd_audio_codecs" -> AUDIO_CODECS
         "wfd_client_rtp_ports" -> "RTP/AVP/UDP;unicast $RTP_PORT 0 mode=play"

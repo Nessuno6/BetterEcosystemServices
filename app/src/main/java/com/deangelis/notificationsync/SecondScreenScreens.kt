@@ -166,8 +166,9 @@ internal fun ReceiverSettingsScreen(onBack: () -> Unit) {
             }
         }
         footnote(
-            "The PC's desktop on this screen gets this resolution. Above 1920 × 1200 the PC needs Miracast R2; " +
-                "one without it uses 1920 × 1200. Applies from the next connection.",
+            "The resolution this screen asks for. Samsung DeX and phones use 1080p; Windows so far also picks " +
+                "1080p, and you can change its desktop's resolution in Windows' display settings. Applies from the " +
+                "next connection.",
             key = "mode-note",
         )
 

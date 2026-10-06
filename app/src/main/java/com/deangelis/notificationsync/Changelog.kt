@@ -6,6 +6,13 @@ object Changelog {
 
     val releases = listOf(
         Release(
+            "3.9.3",
+            listOf(
+                "Fixed: Second screen didn't start on phones with Android 17 (the receiver stopped right away); the S25 Ultra can now be your PC's screen too",
+                "The PC's picture opens in landscape on a phone, filling the screen",
+            ),
+        ),
+        Release(
             "3.9.2",
             listOf(
                 "Second screen works with Samsung Wireless DeX and Smart View from a Galaxy phone: DeX runs full screen on this device at 1080p, and touching it controls DeX",

@@ -157,6 +157,7 @@
         <activity
             android:name=".ReceiverActivity"
             android:exported="false"
+            android:screenOrientation="sensorLandscape"
             android:launchMode="singleTask"
             android:taskAffinity="com.deangelis.notificationsync.receiver"
             android:label="Second screen"

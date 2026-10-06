@@ -62,12 +62,12 @@ object ReceiverConfig {
      * wfd_video_formats (R1): its tables stop at 1920×1200, so a larger pick falls back to that here,
      * with 1080p and 720p for sources that only know the CEA (TV) modes.
      */
-    fun videoFormats(m: Mode): String {
+    fun videoFormats(m: Mode, windows: Boolean = false): String {
         val r1 = if (m.r2) modes[1] else m
-        // R1 native field (index in bits 7..3, table in bits 2..0): always CEA 1080p60. Samsung's sender
-        // only looks at the native mode and drops to 640×480 when it doesn't know it (VESA); Windows
-        // reads the chosen mode from the R2 parameter anyway.
-        val native = 8 shl 3
+        // R1 native field (index in bits 7..3, table in bits 2..0). Samsung's sender only looks at the
+        // native mode and drops to 640×480 when it's one it doesn't know (VESA), so others get CEA
+        // 1080p60; Windows picks from the whole list, so it gets the chosen mode.
+        val native = if (windows && r1.vesa >= 0) (r1.vesa shl 3) or 1 else 8 shl 3
         // 640×480 is mandatory; 1080p60 and 720p60 too, for sources without the VESA modes (Samsung DeX
         // would otherwise fall back to 640×480 and refuse to start).
         // 1080p30 (bit 7) for senders limited to H.264 level 4.
