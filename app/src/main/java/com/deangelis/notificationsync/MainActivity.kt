@@ -268,7 +268,7 @@ private fun App(tick: Int) {
         "set_general", "set_notifications", "set_mirroring", "set_casting", "set_second_screen" -> "settings"
         "devices", "networks" -> "set_general"
         "intro", "changelog" -> "about"
-        "dev_general", "dev_notifications", "dev_mirroring", "dev_casting", "dev_second_screen" -> "developer"
+        "dev_general", "dev_notifications" -> "developer"
         "notifaccess" -> "dev_notifications"
         "sharedfolder" -> "notifaccess"
         else -> "home"
@@ -413,14 +413,11 @@ private fun App(tick: Int) {
             // Developer options
             "developer" -> DeveloperHomeScreen(
                 onOpenGeneral = { navigate("dev_general") },
-                onOpen = { navigate("dev_" + it.key) },
+                onOpenNotifications = { navigate("dev_notifications") },
                 onDisable = { navigate("about"); devOptions = false },
             )
             "dev_general" -> DevGeneralScreen(onBack = ::back)
             "dev_notifications" -> DevNotificationsScreen(onBack = ::back, onOpenNotifAccess = { navigate("notifaccess") })
-            "dev_mirroring" -> RootDevScreen(Service.Mirroring, onBack = ::back)
-            "dev_casting" -> RootDevScreen(Service.Casting, onBack = ::back)
-            "dev_second_screen" -> RootDevScreen(Service.SecondScreen, onBack = ::back)
             "notifaccess" -> NotifAccessScreen(onBack = ::back, onOpenFolder = { navigate("sharedfolder") })
             "sharedfolder" -> SharedFolderScreen(onBack = ::back)
 

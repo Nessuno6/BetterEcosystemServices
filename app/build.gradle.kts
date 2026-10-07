@@ -14,8 +14,8 @@ android {
         applicationId = "com.deangelis.betterecosystemservices"
         minSdk = 36
         targetSdk = 37
-        versionCode = 28
-        versionName = "3.9.4"
+        versionCode = 29
+        versionName = "2.5"
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     }

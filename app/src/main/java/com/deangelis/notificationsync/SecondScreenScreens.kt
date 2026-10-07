@@ -110,7 +110,7 @@ internal fun SecondScreenScreen(tick: Int, onBack: () -> Unit, onOpenSettings: (
             }
         }
         if (!privileged) {
-            footnote("Needs Shizuku (Settings → Second screen) or root (Developer options) on this device.", key = "need")
+            footnote("Needs root or Shizuku (Settings → Second screen) on this device.", key = "need")
         }
         footnote(
             "On a Windows PC press Win+K and choose this device, then pick Extend, Duplicate or Second screen only. " +

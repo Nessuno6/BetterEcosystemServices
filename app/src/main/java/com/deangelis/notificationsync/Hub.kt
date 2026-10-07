@@ -218,14 +218,14 @@ internal fun HomeScreen(tick: Int, onOpen: (Service) -> Unit, onOpenGeneral: () 
                             castCasting != null -> "Casting ${castCasting!!.appLabel} to ${castCasting!!.peerName}" to c.success
                             castViewing != null -> "Using ${castViewing!!.appLabel} from ${castViewing!!.peerName}" to c.success
                             !paired -> "Not paired" to c.textSecondary
-                            !rooted -> "Needs Shizuku (Settings → App casting) or root" to c.textSecondary
+                            !rooted -> "Needs root or Shizuku (Settings → App casting)" to c.textSecondary
                             else -> "Ready" to c.primary
                         }
                         Service.SecondScreen -> when {
                             receiver is MiracastReceiver.State.Showing -> "Showing ${(receiver as MiracastReceiver.State.Showing).source}" to c.success
                             receiver !is MiracastReceiver.State.Off -> "Ready as a wireless display" to c.primary
                             rooted -> "Open to use this device as a screen for your PC" to c.primary
-                            !rooted -> "Needs Shizuku (Settings → Second screen) or root" to c.textSecondary
+                            !rooted -> "Needs root or Shizuku (Settings → Second screen)" to c.textSecondary
                             else -> "Ready" to c.primary
                         }
                     }
@@ -303,9 +303,9 @@ internal fun SettingsHomeScreen(onOpenGeneral: () -> Unit, onOpen: (Service) -> 
                         title = s.title,
                         summary = when (s) {
                             Service.Notifications -> "Replies, media controls, sharing"
-                            Service.Mirroring -> "Picture quality, sound, remote control, Shizuku"
-                            Service.Casting -> "Picture quality, Shizuku"
-                            Service.SecondScreen -> "Resolution, scaling, picture"
+                            Service.Mirroring -> "Picture quality, sound, remote control, root"
+                            Service.Casting -> "Picture quality, root"
+                            Service.SecondScreen -> "Resolution, scaling, root"
                         },
                         enabled = s.available,
                         leading = { ServiceIcon(s.icon, enabled = s.available) },
@@ -421,9 +421,9 @@ internal fun AboutScreen(
 
 // ------------------------------------------------------------------ developer options
 
-/** The Developer tab: general options, then one page per service. */
+/** The Developer tab: general options, then notification sync's. */
 @Composable
-internal fun DeveloperHomeScreen(onOpenGeneral: () -> Unit, onOpen: (Service) -> Unit, onDisable: () -> Unit) {
+internal fun DeveloperHomeScreen(onOpenGeneral: () -> Unit, onOpenNotifications: () -> Unit, onDisable: () -> Unit) {
     val ctx = LocalContext.current
     val c = OneUi.colors
     OneUiScreen(title = "Developer options") {
@@ -441,19 +441,13 @@ internal fun DeveloperHomeScreen(onOpenGeneral: () -> Unit, onOpen: (Service) ->
         sectionHeader("Services")
         item(key = "dev-services") {
             OneUiGroup {
-                Service.entries.forEachIndexed { i, s ->
-                    if (i > 0) GroupDivider(start = 80.dp)
-                    OneUiRow(
-                        title = s.title,
-                        summary = when (s) {
-                            Service.Notifications -> "Notification access"
-                            else -> "Root access"
-                        },
-                        leading = { ServiceIcon(s.icon, enabled = s.available) },
-                        onClick = { onOpen(s) },
-                        trailing = { Chevron() },
-                    )
-                }
+                OneUiRow(
+                    title = Service.Notifications.title,
+                    summary = "Notification access",
+                    leading = { ServiceIcon(Service.Notifications.icon) },
+                    onClick = onOpenNotifications,
+                    trailing = { Chevron() },
+                )
             }
         }
         item(key = "dev-off") {
@@ -471,90 +465,76 @@ internal fun DeveloperHomeScreen(onOpenGeneral: () -> Unit, onOpen: (Service) ->
     }
 }
 
-/** Developer options of screen mirroring or app casting: privileged access through root. */
-@Composable
-internal fun RootDevScreen(service: Service, onBack: () -> Unit) {
-    val ctx = LocalContext.current
-    val c = OneUi.colors
-    val scope = rememberCoroutineScope()
-    var useRoot by remember { mutableStateOf(SyncPrefs.useRoot(ctx)) }
-    var checking by remember { mutableStateOf(false) }
-    var refused by remember { mutableStateOf(false) }
-
-    OneUiScreen(
-        title = service.title,
-        navigationIcon = R.drawable.ic_back,
-        onNavigate = onBack,
-        subtitle = { Text("Developer options", style = MaterialTheme.typography.bodyMedium, color = c.textSecondary) },
-    ) {
-        sectionHeader("Privileged access")
-        item(key = "root") {
-            OneUiGroup {
-                OneUiRow(
-                    title = "Use root access",
-                    summary = when {
-                        checking -> "Waiting for your root manager…"
-                        useRoot -> "Granted · shared by screen mirroring and app casting"
-                        refused -> "Not granted. Allow Better Ecosystem Services in KernelSU or Magisk, then try again"
-                        else -> "Off"
-                    },
-                    summaryColor = when {
-                        useRoot -> c.success
-                        refused -> c.error
-                        else -> c.textSecondary
-                    },
-                    enabled = !checking,
-                    onClick = {
-                        if (useRoot) {
-                            useRoot = false
-                            SyncPrefs.setUseRoot(ctx, false)
-                        } else {
-                            checking = true
-                            refused = false
-                            scope.launch {
-                                val ok = Privileged.checkRoot()
-                                checking = false
-                                refused = !ok
-                                useRoot = ok
-                                SyncPrefs.setUseRoot(ctx, ok)
-                            }
-                        }
-                    },
-                    trailing = { OneUiSwitch(useRoot) },
-                )
-            }
-        }
-        footnote(
-            "Root gives the same access as Shizuku (Settings → ${service.title}) without having to start " +
-                "anything after a restart. It comes from your root manager and is used whenever it's on.",
-            key = "root-footer",
-        )
-    }
-}
-
 /**
- * "Use Shizuku" for Settings → Screen mirroring and App casting (one setting shared by both):
- * privileged access without root. Root stays in Developer options.
+ * "Privileged access" for Settings → Screen mirroring, App casting and Second screen (one setting
+ * shared by all three): root, or Shizuku without root.
  */
 internal fun LazyListScope.shizukuSection() {
     sectionHeader("Privileged access")
-    item(key = "shizuku") { ShizukuRow() }
+    item(key = "privileged") {
+        val ctx = LocalContext.current
+        var useRoot by remember { mutableStateOf(SyncPrefs.useRoot(ctx)) }
+        OneUiGroup {
+            RootRow(useRoot) { useRoot = it }
+            GroupDivider()
+            ShizukuRow(useRoot)
+        }
+    }
     footnote(
         "Without privileged access, Android asks for permission every time a screen starts being shared, " +
-            "touches from your other device go through an accessibility service, and apps can't be cast. " +
-            "With it, sharing starts without the prompt and a cast app runs on its own virtual display, so " +
-            "this device stays free. Shizuku has to be started again through Wireless debugging after every " +
-            "restart. Shared by screen mirroring and app casting.",
-        key = "shizuku-footer",
+            "and apps can't be cast. With it, sharing starts without the prompt and a cast app runs on its own " +
+            "screen, so this device stays free. Shizuku has to be started again after every restart. Shared by " +
+            "screen mirroring, app casting and Second screen.",
+        key = "privileged-footer",
     )
 }
 
 @Composable
-private fun ShizukuRow() {
+private fun RootRow(useRoot: Boolean, onChange: (Boolean) -> Unit) {
     val ctx = LocalContext.current
     val c = OneUi.colors
     val scope = rememberCoroutineScope()
-    val useRoot = remember { SyncPrefs.useRoot(ctx) }
+    var checking by remember { mutableStateOf(false) }
+    var refused by remember { mutableStateOf(false) }
+    OneUiRow(
+        title = "Use root",
+        summary = when {
+            checking -> "Waiting for your root manager…"
+            useRoot -> "Granted"
+            refused -> "Not granted. Allow Better Ecosystem Services in KernelSU or Magisk, then try again"
+            else -> "Off · for rooted devices"
+        },
+        summaryColor = when {
+            useRoot -> c.success
+            refused -> c.error
+            else -> c.textSecondary
+        },
+        enabled = !checking,
+        onClick = {
+            if (useRoot) {
+                onChange(false)
+                SyncPrefs.setUseRoot(ctx, false)
+            } else {
+                checking = true
+                refused = false
+                scope.launch {
+                    val ok = Privileged.checkRoot()
+                    checking = false
+                    refused = !ok
+                    onChange(ok)
+                    SyncPrefs.setUseRoot(ctx, ok)
+                }
+            }
+        },
+        trailing = { OneUiSwitch(useRoot) },
+    )
+}
+
+@Composable
+private fun ShizukuRow(useRoot: Boolean) {
+    val ctx = LocalContext.current
+    val c = OneUi.colors
+    val scope = rememberCoroutineScope()
     var useShizuku by remember { mutableStateOf(SyncPrefs.useShizuku(ctx)) }
     var shizukuAsking by remember { mutableStateOf(false) }
     // null = fine, otherwise why Shizuku can't be used right now.
@@ -574,13 +554,12 @@ private fun ShizukuRow() {
     val shizukuReady = remember(shizukuTick, useShizuku, shizukuAsking) { Privileged.shizukuReady() }
     val shizukuRunning = remember(shizukuTick, useShizuku, shizukuAsking) { Privileged.shizukuRunning() }
 
-    OneUiGroup {
-        OneUiRow(
+    OneUiRow(
             title = "Use Shizuku",
             summary = when {
                 shizukuAsking -> "Waiting for Shizuku…"
                 shizukuProblem != null -> shizukuProblem
-                useShizuku && useRoot -> "On · root is used while it's on too"
+                useShizuku && useRoot -> "On · root is used while it's on"
                 useShizuku && shizukuReady ->
                     "Granted · running as " + (if (Privileged.shizukuIsRoot()) "root" else "the ADB shell")
                 useShizuku && !shizukuRunning -> "Shizuku isn't running. Start it in the Shizuku app"
@@ -616,5 +595,4 @@ private fun ShizukuRow() {
             },
             trailing = { OneUiSwitch(useShizuku) },
         )
-    }
 }

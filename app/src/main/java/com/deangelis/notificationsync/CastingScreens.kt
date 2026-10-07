@@ -180,7 +180,7 @@ internal fun CastingScreen(tick: Int, onBack: () -> Unit, onOpenSettings: () -> 
             )
         }
         if (tab == 0 && !rooted) {
-            footnote("Casting your app needs Shizuku (Settings → App casting) or root (Developer options) on this device.", key = "need-root")
+            footnote("Casting your app needs root or Shizuku (Settings → App casting) on this device.", key = "need-root")
         }
         if (tab == 1) {
             footnote("Runs one of ${targetPeer?.name ?: "the device"}'s apps here. It needs root or Shizuku over there.", key = "their-note")
