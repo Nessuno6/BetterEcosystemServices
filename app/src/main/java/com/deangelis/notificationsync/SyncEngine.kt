@@ -66,20 +66,17 @@ object SyncEngine {
     /** Fixed port the Wi-Fi Direct host listens on, so joining devices can say hello without mDNS. */
     private const val DIRECT_PORT = 47291
 
-    /** Wait this long after a trigger before trying Wi-Fi Direct, so mDNS gets to find the Wi-Fi route first. */
+    /** Wait this long after a trigger before checking Wi-Fi Direct again, so repeated triggers merge into one. */
     private const val DIRECT_CHECK_DELAY_MS = 8_000L
 
-    /** After a device stops answering on Wi-Fi, how long to keep retrying it before trying Wi-Fi Direct. */
+    /** During mirroring or casting, how long to keep retrying a device that stopped answering on Wi-Fi before trying Wi-Fi Direct. */
     private const val LAN_DROP_DIRECT_DELAY_MS = 20_000L
 
-    /**
-     * Off Wi-Fi, wait this long before trying Wi-Fi Direct: Samsung's Auto Hotspot links the devices
-     * on its own in that time, and Wi-Fi Direct scanning meanwhile can make it fail until a restart.
-     */
-    private const val NO_WIFI_DIRECT_DELAY_MS = 60_000L
+    /** How long a link the user asked for (to start mirroring or casting with a device) is kept up waiting for the session. */
+    private const val DIRECT_ASKED_HOLD_MS = 2 * 60_000L
 
-    /** After another device asks us to link directly, keep the link at least this long. */
-    private const val DIRECT_ASKED_HOLD_MS = 5 * 60_000L
+    /** A request to link over Wi-Fi Direct older than this (it waited in a queue) is ignored. */
+    private const val DIRECT_ASK_FRESH_MS = 30_000L
 
     /**
      * How we last reached another device. [host] is set while it's on this network, [direct] while
@@ -504,7 +501,7 @@ object SyncEngine {
         }
         // Lost the LAN route. The device usually comes back at the same address (a brief Wi-Fi stall),
         // which mDNS won't report again, so keep knocking there; also rescan in case it moved, and
-        // fall back to Wi-Fi Direct if it's really gone.
+        // fall back to Wi-Fi Direct if it's really gone and we're mirroring or casting with it.
         scheduleReconnect(id, link.host, link.port)
         rediscoverSoon()
         // Most drops are a few seconds' Wi-Fi stall that the retries above ride out; only then try
@@ -712,8 +709,6 @@ object SyncEngine {
             val links = _status.value.links
             val elsewhere = CloudSync.state.value.members.keys.any { it != myId && links[it]?.local != true }
             if (elsewhere && System.currentTimeMillis() - lastHelloAt > 10_000) sendHello(reply = false)
-            // Some device isn't on this network: maybe it's nearby, try linking directly.
-            if (elsewhere) scheduleDirectCheck()
         }
     }
 
@@ -769,8 +764,6 @@ object SyncEngine {
         // Reached a device on the LAN: once they're all reachable, stop scanning.
         if (from != null && !direct) {
             stopDiscoveryIfSettled()
-            // Everyone back on the same Wi-Fi: Wi-Fi Direct isn't needed any more.
-            if (WifiDirect.state.value.phase != WifiDirect.Phase.Idle) scheduleDirectCheck()
         }
 
         val t = msg.optString("t")
@@ -806,13 +799,28 @@ object SyncEngine {
             }
             "apps" -> onPeerApps(senderId, msg)
             "allow" -> onRemoteAllow(msg)
-            "screenReq", "screenOffer", "screenDeny", "screenEnd" -> ScreenMirror.onMessage(app, senderId, name, msg)
-            "castReq", "castOffer", "castDeny", "castEnd" -> AppCast.onMessage(app, senderId, name, msg)
+            "screenReq", "screenOffer" -> ScreenMirror.onMessage(app, senderId, name, msg)
+            "screenDeny", "screenEnd" -> {
+                ScreenMirror.onMessage(app, senderId, name, msg)
+                endDirectHold(senderId)
+            }
+            "castReq", "castOffer" -> AppCast.onMessage(app, senderId, name, msg)
+            "castDeny", "castEnd" -> {
+                AppCast.onMessage(app, senderId, name, msg)
+                endDirectHold(senderId)
+            }
             // Another device is being a Miracast display: a phone's own Wi-Fi Direct group would make
             // Samsung DeX and Smart View ask to turn Wi-Fi Direct off before they can reach it.
             "p2pHold" -> WifiDirect.hold(msg.optBoolean("on"))
-            // Another device couldn't reach us otherwise and is trying Wi-Fi Direct: try too.
-            "direct" -> checkDirect(askedBy = senderId, streamHost = msg.optString("host").ifEmpty { null })
+            // Another device is linking over Wi-Fi Direct for mirroring or casting with us: link too.
+            // (Older versions also asked for it to sync notifications: those asks carry no host and are ignored.)
+            "direct" -> msg.optString("host").ifEmpty { null }?.let {
+                // One that waited in a queue while the devices couldn't reach each other is stale.
+                if (now - msg.optLong("ts") > DIRECT_ASK_FRESH_MS) return@let
+                // Keep the link up for it while its session starts here, if it hasn't yet.
+                if (senderId !in sessionPeers()) directHeld = holdDirect(senderId)
+                checkDirect(streamHost = it)
+            }
             "post" -> {
                 localize(msg, senderId)
                 History.record(app, History.Direction.Received, senderId, name, msg)
@@ -1042,88 +1050,77 @@ object SyncEngine {
 
     // ------------------------------------------------------------ Wi-Fi Direct
 
-    /** When another device last asked us to link over Wi-Fi Direct. */
-    @Volatile private var directAskedAt = 0L
+    /** The device the user just asked to mirror or cast with, while it isn't reachable otherwise, and until when. */
+    @Volatile private var directAsked: Pair<String, Long>? = null
 
     /**
-     * Check soon whether Wi-Fi Direct is needed; repeated triggers merge into one check. [force] is
-     * the user asking for it: it skips the waits that leave room for Samsung's own links.
+     * The device that asked us to link for a session that hasn't started here yet, and until when.
+     * Unlike [directAsked], it only keeps the link up: asking back would make the two devices keep
+     * asking each other.
      */
+    @Volatile private var directHeld: Pair<String, Long>? = null
+
+    /** The user wants to mirror or cast with [peer], which isn't on this Wi-Fi: link over Wi-Fi Direct now. */
+    fun linkForStreaming(peer: String) {
+        directAsked = holdDirect(peer)
+        scheduleDirectCheck(0)
+    }
+
+    /** A hold on a Wi-Fi Direct link with [peer] for a session about to start; checks again when it runs out. */
+    private fun holdDirect(peer: String): Pair<String, Long> {
+        timeouts.schedule({ scheduleDirectCheck(0) }, DIRECT_ASKED_HOLD_MS + 1_000, TimeUnit.MILLISECONDS)
+        return peer to System.currentTimeMillis() + DIRECT_ASKED_HOLD_MS
+    }
+
+    /** [peer] ended or turned down the session we kept a link up for before it started here: let the link go. */
+    private fun endDirectHold(peer: String) {
+        if (directHeld?.first != peer) return
+        directHeld = null
+        scheduleDirectCheck()
+    }
+
+    private fun Pair<String, Long>?.activePeer() = this?.takeIf { it.second > System.currentTimeMillis() }?.first
+
+    /** Check soon whether Wi-Fi Direct is needed; repeated triggers merge into one check. */
     @Synchronized
-    fun scheduleDirectCheck(delayMs: Long = DIRECT_CHECK_DELAY_MS, force: Boolean = false) {
+    fun scheduleDirectCheck(delayMs: Long = DIRECT_CHECK_DELAY_MS) {
         if (!_status.value.running) return
         directCheck?.cancel(false)
-        val delay = if (force || onWifiNow()) delayMs else maxOf(delayMs, NO_WIFI_DIRECT_DELAY_MS)
-        directCheck = timeouts.schedule({ checkDirect(askedBy = null, force = force) }, delay, TimeUnit.MILLISECONDS)
-    }
-
-    private fun onWifiNow() = networkCaps?.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) == true
-
-    /**
-     * On mobile data, or on a metered Wi-Fi (which is how Android marks a phone's hotspot), the
-     * Wi-Fi radio may be serving Samsung's Auto Hotspot. Starting Wi-Fi Direct there makes the phone
-     * ask "Turn on Mobile Hotspot? Wi-Fi Direct devices will be disconnected" on screen, and Auto
-     * Hotspot fails while nobody answers it. With no network at all, or on a normal Wi-Fi, it's fine.
-     */
-    private fun radioMayBeShared(): Boolean {
-        val caps = networkCaps ?: return false
-        return !caps.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) ||
-            !caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_NOT_METERED)
+        directCheck = timeouts.schedule({ checkDirect() }, delayMs, TimeUnit.MILLISECONDS)
     }
 
     /**
-     * Opens a Wi-Fi Direct window when some device we sync with can't be reached on this network,
-     * and closes our group once everyone is back on the same Wi-Fi. The device with the lowest id
-     * hosts; the others join. Unless [asked] by another device, it asks the missing ones (through
-     * the internet relay, if they're there) to try at the same time. A device that asks us is always
-     * tried, even if we still see it on Wi-Fi: the link may only be broken in its direction.
-     *
-     * It never starts on its own while [radioMayBeShared] (only when the user asks): those devices
-     * are left to the internet relay or Samsung's Auto Hotspot, and any group of ours is closed.
+     * Wi-Fi Direct is only for screen mirroring and app casting: while a session runs, link with the
+     * device on the other end, whatever the network (the user started it); otherwise close our group.
+     * Notifications never use it. The device with the lowest id hosts; the other joins. [streamHost]
+     * is the host the other device picked when it asked us to link.
      */
-    private fun checkDirect(askedBy: String?, force: Boolean = false, streamHost: String? = null) {
+    private fun checkDirect(streamHost: String? = null) {
         if (!_status.value.running) return
-        val links = _status.value.links
-        // Screen mirroring and app casting always stream over Wi-Fi Direct: link with the device on
-        // the other end for as long as the session lasts, whatever the network (the user started it).
         if (streamHost != null) {
             WifiDirect.want(host = streamHost == myId, force = true)
             return
         }
+        val links = _status.value.links
         val streaming = streamPeers()
-        if (streaming.isNotEmpty()) {
-            val missing = streaming.filter { links[it]?.direct == null }
-            if (missing.isEmpty()) return
-            val host = minOf(missing.first(), myId)
-            if (WifiDirect.want(host = host == myId, force = true)) {
-                Log.i(TAG, "Wi-Fi Direct: linking for streaming (${if (host == myId) "hosting" else "joining"})")
-                missing.forEach { sendTo(it, JSONObject().put("t", "direct").put("host", host)) }
-            }
+        if (streaming.isEmpty()) {
+            if (directHeld.activePeer() == null) WifiDirect.release()
             return
         }
-        if (askedBy != null) directAskedAt = System.currentTimeMillis()
-        val active = _peers.value.values.filter { it.active }.map { it.id }
-        if (!force && radioMayBeShared()) {
-            WifiDirect.release()
-            return
-        }
-        val missing = active.filter { id -> id == askedBy || links[id]?.host == null }
-        if (missing.isEmpty()) {
-            // Stay a while for a device that asked: it may not see us on Wi-Fi even though we see it.
-            val askedLately = System.currentTimeMillis() - directAskedAt < DIRECT_ASKED_HOLD_MS
-            if (!askedLately && active.isNotEmpty() && active.all { links[it]?.host != null }) WifiDirect.release()
-            return
-        }
-        val host = (active + myId).min() == myId
-        if (askedBy != null) Log.i(TAG, "Wi-Fi Direct: asked by $askedBy, state ${WifiDirect.state.value.phase}")
-        if (WifiDirect.want(host, force = force || askedBy != null) && askedBy == null) {
-            Log.i(TAG, "Wi-Fi Direct: trying (${if (host) "hosting" else "joining"}) for ${missing.size} device(s)")
-            missing.forEach { sendTo(it, JSONObject().put("t", "direct")) }
+        val missing = streaming.filter { links[it]?.direct == null }
+        if (missing.isEmpty()) return
+        val host = minOf(missing.first(), myId)
+        if (WifiDirect.want(host = host == myId, force = true)) {
+            Log.i(TAG, "Wi-Fi Direct: linking for streaming (${if (host == myId) "hosting" else "joining"})")
+            missing.forEach { sendTo(it, JSONObject().put("t", "direct").put("host", host)) }
         }
     }
 
-    /** Devices this one is mirroring or casting with (or waiting to): each gets a Wi-Fi Direct link meanwhile. */
-    private fun streamPeers(): Set<String> = listOfNotNull(
+    /** Devices this one is mirroring or casting with (or about to): each gets a Wi-Fi Direct link meanwhile. */
+    private fun streamPeers(): Set<String> = sessionPeers() + listOfNotNull(directAsked.activePeer())
+
+    /** Devices with a mirroring or casting session actually running (or waiting to) with this one. */
+    private fun sessionPeers(): Set<String> = listOfNotNull(
         ScreenMirror.sharing.value?.peer, ScreenMirror.viewing.value?.peer, ScreenMirror.waiting.value?.peer,
         AppCast.casting.value?.peer, AppCast.viewing.value?.peer, AppCast.waiting.value?.peer,
     ).filter { it != myId }.toSet()
@@ -1138,12 +1135,16 @@ object SyncEngine {
             combine(
                 ScreenMirror.sharing, ScreenMirror.viewing, ScreenMirror.waiting,
                 AppCast.casting, AppCast.viewing, AppCast.waiting,
-            ) { streamPeers() }
+            ) { sessionPeers() }
                 .distinctUntilChanged()
                 .drop(1)
                 // Ended: wait a moment before letting the link go, since a session passes through
                 // "nothing" between waiting and viewing (or when a cast switches apps).
-                .collect { if (it.isNotEmpty()) scheduleDirectCheck(0, force = true) else scheduleDirectCheck() }
+                .collect {
+                    // The session the link was asked for has started: from now on it's what keeps the link.
+                    if (it.isNotEmpty()) { directAsked = null; directHeld = null }
+                    scheduleDirectCheck(if (it.isNotEmpty()) 0 else DIRECT_CHECK_DELAY_MS)
+                }
         }
         // Our group closed: the devices' Wi-Fi Direct addresses are gone with it, so stop using them
         // (and let the next session link again instead of thinking it's still linked).
@@ -1193,7 +1194,7 @@ object SyncEngine {
         helloAt(gateway, DIRECT_PORT, on = io)
     }
 
-    /** The Wi-Fi Direct setting, the developer option or the permission changed. */
+    /** The Nearby devices permission changed. */
     fun directSettingsChanged() {
         WifiDirect.refresh()
         scheduleDirectCheck(500)

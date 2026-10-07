@@ -265,6 +265,7 @@ internal fun CastingSettingsScreen(onBack: () -> Unit) {
             "Shared with screen mirroring. A cast app is sized to fit the window it's shown in, then scaled to this.",
             key = "q-footer",
         )
+        wifiDirectSection()
         shizukuSection()
         viewerWindowSection()
     }

@@ -65,7 +65,7 @@ internal fun MirroringScreen(tick: Int, onBack: () -> Unit, onOpenSettings: () -
         if (ScreenMirror.canReach(p.id)) action()
         else {
             // Not on the same Wi-Fi: try linking over Wi-Fi Direct first.
-            SyncEngine.scheduleDirectCheck(0, force = true)
+            SyncEngine.linkForStreaming(p.id)
             Toast.makeText(ctx, "Looking for ${p.name} nearby over Wi-Fi Direct… try again in a moment", Toast.LENGTH_LONG).show()
         }
     }
@@ -286,7 +286,48 @@ internal fun MirroringSettingsScreen(tick: Int, onBack: () -> Unit) {
                 "Sound is captured from apps, not the microphone; apps that block recording stay silent.",
             key = "this-footer",
         )
+        wifiDirectSection()
         shizukuSection()
         viewerWindowSection()
     }
+}
+
+/**
+ * Wi-Fi Direct, shared by screen mirroring and app casting: the only things that use it. It needs
+ * Android's Nearby devices permission; without it they stream over the Wi-Fi instead.
+ */
+internal fun androidx.compose.foundation.lazy.LazyListScope.wifiDirectSection() {
+    sectionHeader("Wi-Fi Direct")
+    item(key = "direct") {
+        val ctx = LocalContext.current
+        val c = OneUi.colors
+        var permTick by remember { mutableIntStateOf(0) }
+        val permitted = remember(permTick) { WifiDirect.hasPermission(ctx) }
+        val launcher = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { ok ->
+            permTick++
+            if (!ok && !(ctx as Activity).shouldShowRequestPermissionRationale(Manifest.permission.NEARBY_WIFI_DEVICES)) {
+                // Denied for good: only the app's settings page can grant it now.
+                ctx.startActivity(Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, "package:${ctx.packageName}".toUri()))
+            }
+            SyncEngine.directSettingsChanged()
+        }
+        OneUiGroup {
+            OneUiRow(
+                title = "Nearby devices",
+                summary = if (permitted) "Allowed · mirroring and casting link directly to your other device"
+                else "Allow it so mirroring and casting can link directly to your other device",
+                summaryColor = if (permitted) c.textSecondary else c.primary,
+                leading = { Icon(painterResource(R.drawable.ic_wifi_direct), null, tint = c.primary, modifier = Modifier.size(24.dp)) },
+                onClick = { if (!permitted) launcher.launch(Manifest.permission.NEARBY_WIFI_DEVICES) },
+                trailing = {
+                    if (!permitted) OneUiTextAction("Allow") { launcher.launch(Manifest.permission.NEARBY_WIFI_DEVICES) }
+                },
+            )
+        }
+    }
+    footnote(
+        "Screen mirroring and app casting link over Wi-Fi Direct while they run, and the link closes when " +
+            "they end. Notifications never use it: they sync on the same Wi-Fi or over the internet.",
+        key = "direct-footer",
+    )
 }

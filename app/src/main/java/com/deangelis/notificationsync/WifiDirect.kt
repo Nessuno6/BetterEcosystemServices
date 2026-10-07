@@ -22,14 +22,13 @@ import java.net.Inet4Address
 import java.net.InetAddress
 
 /**
- * Wi-Fi Direct: a private Wi-Fi link between the devices themselves, with no router or internet,
- * for when they can't see each other on a network (public Wi-Fi, no Wi-Fi at all).
+ * Wi-Fi Direct: a private Wi-Fi link between the devices themselves, with no router or internet.
+ * Only screen mirroring and app casting use it, while a session runs; notifications never do.
  *
  * Every device derives the same group name and password from the pairing code, so one device
  * hosts the group and the others join it like a known Wi-Fi network, with no invitation to
  * accept. Once linked, the usual encrypted messages travel over it ([SyncEngine] sees it as one
- * more address). It only runs in short windows when a device is missing, and closes when nobody
- * is using it, so the Wi-Fi radio isn't kept busy for nothing.
+ * more address). It closes when the session ends, so the Wi-Fi radio isn't kept busy for nothing.
  */
 object WifiDirect {
     private const val TAG = "WifiDirect"
@@ -55,7 +54,7 @@ object WifiDirect {
     private const val MAX_QUIET_MS = 60 * 60_000L
 
     enum class Phase {
-        /** Turned off in Settings, or not paired. */
+        /** Not paired, or lent to the Miracast receiver. */
         Off,
         /** Needs the "Nearby devices" permission. */
         NoPermission,
@@ -113,7 +112,7 @@ object WifiDirect {
         return b[0] == 192.toByte() && b[1] == 168.toByte() && b[2] == 49.toByte()
     }
 
-    /** Wi-Fi Direct can be brought up on this device now (on in Settings, permitted, Wi-Fi on, not taken by another app). */
+    /** Wi-Fi Direct can be brought up on this device now (permitted, Wi-Fi on, not taken by another app). */
     fun canLink(): Boolean = _state.value.phase !in setOf(Phase.Off, Phase.NoPermission, Phase.WifiOff, Phase.Busy)
 
     fun hasPermission(c: Context) =
@@ -206,11 +205,11 @@ object WifiDirect {
         if (on) main.postDelayed(releaseHold, 3 * 60 * 60 * 1000L)
     }
 
-    /** The setting or the permission changed: re-check whether we can run. */
+    /** The permission or Wi-Fi changed: re-check whether we can run. */
     fun refresh() = main.post {
         if (!::app.isInitialized || name == null) return@post
         when {
-            !SyncPrefs.wifiDirect(app) || lent -> { leave(); setPhase(Phase.Off) }
+            lent -> { leave(); setPhase(Phase.Off) }
             !hasPermission(app) -> setPhase(Phase.NoPermission)
             !wifiEnabled -> setPhase(Phase.WifiOff)
             _state.value.phase in setOf(Phase.Off, Phase.NoPermission, Phase.WifiOff) -> setPhase(Phase.Idle)
@@ -377,7 +376,7 @@ object WifiDirect {
 
     private fun canRun(): Boolean = when {
         manager == null || channel == null -> false
-        !SyncPrefs.wifiDirect(app) || lent -> { setPhase(Phase.Off); false }
+        lent -> { setPhase(Phase.Off); false }
         !hasPermission(app) -> { setPhase(Phase.NoPermission); false }
         !wifiEnabled -> { setPhase(Phase.WifiOff); false }
         else -> true

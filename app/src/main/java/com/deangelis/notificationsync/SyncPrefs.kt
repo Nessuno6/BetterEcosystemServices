@@ -45,7 +45,6 @@ object SyncPrefs {
     private const val KEY_USE_ROOT = "use_root"
     private const val KEY_USE_SHIZUKU = "use_shizuku"
     private const val KEY_VIEWER_WINDOWED = "viewer_windowed"
-    private const val KEY_WIFI_DIRECT = "wifi_direct"
     private const val KEY_MIRROR_QUALITY = "mirror_quality"
     private const val KEY_MIRROR_AUDIO = "mirror_audio"
     private const val KEY_PAUSED = "connections_paused"
@@ -261,10 +260,6 @@ object SyncPrefs {
     fun viewerWindowed(c: Context): Boolean =
         prefs(c).getBoolean(KEY_VIEWER_WINDOWED, c.resources.configuration.smallestScreenWidthDp >= 600)
     fun setViewerWindowed(c: Context, v: Boolean) = prefs(c).edit().putBoolean(KEY_VIEWER_WINDOWED, v).apply()
-
-    /** Link devices over Wi-Fi Direct when they can't reach each other on a network. On by default. */
-    fun wifiDirect(c: Context): Boolean = prefs(c).getBoolean(KEY_WIFI_DIRECT, true)
-    fun setWifiDirect(c: Context, v: Boolean) = prefs(c).edit().putBoolean(KEY_WIFI_DIRECT, v).apply()
 
     /** Screen mirroring picture: 0 = 720p, 1 = 1080p (default), 2 = full resolution. */
     /** Second screen receiver: the resolution offered (index into ReceiverConfig.available; -1 = native). */

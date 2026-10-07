@@ -6,9 +6,16 @@ object Changelog {
 
     val releases = listOf(
         Release(
+            "3.9.4",
+            listOf(
+                "Wi-Fi Direct is now only for screen mirroring and app casting: notifications no longer use it, even when your devices aren't on the same Wi-Fi (they sync over the internet instead)",
+                "The Wi-Fi Direct switch is gone from Settings → General; the Nearby devices permission it needs is in Screen mirroring and App casting settings",
+            ),
+        ),
+        Release(
             "3.9.3",
             listOf(
-                "Fixed: Second screen didn't start on phones with Android 17 (the receiver stopped right away); the S25 Ultra can now be your PC's screen too",
+                "Fixed: Second screen didn't start on phones with Android 17 (the receiver stopped right away); the phone can now be your PC's screen too",
                 "The PC's picture opens in landscape on a phone, filling the screen",
             ),
         ),
