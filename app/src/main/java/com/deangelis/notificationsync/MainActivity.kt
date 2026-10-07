@@ -263,9 +263,9 @@ private fun App(tick: Int) {
     val topLevel = isTab(screen)
     // Detail screens return to the tab (or screen) they were opened from.
     fun parentOf(s: String) = when (s) {
-        "notifications", "mirroring", "casting", "second_screen" -> "home"
+        "notifications", "sharing", "second_screen" -> "home"
         "apps", "persistent", "history" -> "notifications"
-        "set_general", "set_notifications", "set_mirroring", "set_casting", "set_second_screen" -> "settings"
+        "set_general", "set_notifications", "set_sharing", "set_second_screen" -> "settings"
         "devices", "networks" -> "set_general"
         "intro", "changelog" -> "about"
         "dev_general", "dev_notifications" -> "developer"
@@ -371,8 +371,7 @@ private fun App(tick: Int) {
             "apps" -> AppsScreen(onBack = ::back)
             "persistent" -> PersistentScreen(tick, onBack = ::back)
             "history" -> HistoryScreen(onBack = ::back)
-            "mirroring" -> MirroringScreen(tick, onBack = ::back, onOpenSettings = { navigate("set_mirroring") })
-            "casting" -> CastingScreen(tick, onBack = ::back, onOpenSettings = { navigate("set_casting") })
+            "sharing" -> ScreenSharingScreen(tick, onBack = ::back, onOpenSettings = { navigate("set_sharing") })
             "second_screen" -> SecondScreenScreen(tick, onBack = ::back, onOpenSettings = { navigate("set_second_screen") })
 
             // Settings
@@ -381,8 +380,7 @@ private fun App(tick: Int) {
                 onOpen = {
                     when (it) {
                         Service.Notifications -> navigate("set_notifications")
-                        Service.Mirroring -> navigate("set_mirroring")
-                        Service.Casting -> navigate("set_casting")
+                        Service.Sharing -> navigate("set_sharing")
                         Service.SecondScreen -> navigate("set_second_screen")
                     }
                 },
@@ -394,8 +392,7 @@ private fun App(tick: Int) {
                 onOpenNetworks = { navigate("networks") },
             )
             "set_notifications" -> NotificationSettingsScreen(tick, onBack = ::back)
-            "set_mirroring" -> MirroringSettingsScreen(tick, onBack = ::back)
-                "set_casting" -> CastingSettingsScreen(onBack = ::back)
+            "set_sharing" -> SharingSettingsScreen(tick, onBack = ::back)
             "set_second_screen" -> ReceiverSettingsScreen(onBack = ::back)
             "devices" -> DevicesScreen(onBack = ::back, onOpenPairing = { navigate("set_general") })
             "networks" -> TrustedNetworksScreen(tick, onBack = ::back)
@@ -706,6 +703,8 @@ private fun GeneralSettingsScreen(tick: Int, onBack: () -> Unit, onOpenDevices: 
                 "Notifications from your other devices keep showing as usual.",
             key = "security-footer",
         )
+
+        privilegedSection()
 
         // Internet relay through Firebase
         sectionHeader("Internet sync")
@@ -1231,8 +1230,7 @@ private fun DevGeneralScreen(onBack: () -> Unit) {
             }
         }
         footnote(
-            "Only screen mirroring and app casting use Wi-Fi Direct: they link over it while they run (if it " +
-                "can't come up, they use the Wi-Fi), and the link closes when they end. Notifications never use it.",
+            "Only screen sharing uses Wi-Fi Direct, while it runs. Notifications never use it.",
             key = "direct-footer",
         )
 

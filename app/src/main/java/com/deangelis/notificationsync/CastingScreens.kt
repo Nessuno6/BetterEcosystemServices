@@ -65,17 +65,13 @@ private fun myApps(ctx: Context): List<CastApp> {
         .sortedBy { it.label.lowercase() }
 }
 
-/** The App casting service page: pick a device, then one of your apps to run there (or one of its). */
+/** Screen sharing, one app: pick a device, then one of your apps to run there (or one of its). */
 @Composable
-internal fun CastingScreen(tick: Int, onBack: () -> Unit, onOpenSettings: () -> Unit) {
+internal fun CastingScreen(tick: Int, onBack: () -> Unit, onOpenSettings: () -> Unit, onMode: (Int) -> Unit) {
     val ctx = LocalContext.current
     val c = OneUi.colors
     val status by SyncEngine.status.collectAsState()
     val peers by SyncEngine.peers.collectAsState()
-    val casting by AppCast.casting.collectAsState()
-    val viewing by AppCast.viewing.collectAsState()
-    val waiting by AppCast.waiting.collectAsState()
-    val error by AppCast.error.collectAsState()
     val rooted = remember(tick) { Privileged.enabled(ctx) }
 
     val devices = peers.values.filter { it.active }.sortedWith(
@@ -99,47 +95,14 @@ internal fun CastingScreen(tick: Int, onBack: () -> Unit, onOpenSettings: () -> 
     }
     val apps = (if (tab == 0) mine else theirs).filter { query.isBlank() || it.label.contains(query, true) }
 
+    val now = rememberSharingNow()
     OneUiScreen(
-        title = "App casting",
+        title = Service.Sharing.title,
         navigationIcon = R.drawable.ic_back,
         onNavigate = onBack,
-        subtitle = {
-            Text(
-                when {
-                    casting != null -> "Casting ${casting!!.appLabel} to ${casting!!.peerName}"
-                    viewing != null -> "Using ${viewing!!.appLabel} from ${viewing!!.peerName}"
-                    waiting != null -> "Waiting for ${waiting!!.peerName}…"
-                    else -> "Ready"
-                },
-                style = MaterialTheme.typography.bodyMedium, color = c.textSecondary,
-            )
-        },
+        subtitle = { Text(now.summary, style = MaterialTheme.typography.bodyMedium, color = c.textSecondary) },
     ) {
-        serviceIntro(Service.Casting)
-
-        if (casting != null || viewing != null || waiting != null || error != null) {
-            sectionHeader("Now")
-            item(key = "now") {
-                OneUiGroup {
-                    casting?.let { s ->
-                        OneUiRow("Casting ${s.appLabel}", summary = "Running on ${s.peerName}",
-                            leading = { StatusDot(c.success) },
-                            trailing = { com.deangelis.notificationsync.ui.OneUiTextAction("Stop") { AppCast.stopCasting(ctx) } })
-                    }
-                    viewing?.let { s ->
-                        OneUiRow("Using ${s.appLabel}", summary = "From ${s.peerName} · open in its own window", leading = { StatusDot(c.success) })
-                    }
-                    waiting?.let { s ->
-                        OneUiRow("Waiting for ${s.peerName}", summary = "It needs root or Shizuku to cast the app",
-                            leading = { StatusDot(c.warning) },
-                            trailing = { com.deangelis.notificationsync.ui.OneUiTextAction("Cancel") { AppCast.cancelWaiting() } })
-                    }
-                    if (error != null && casting == null && viewing == null && waiting == null) {
-                        OneUiRow("Didn't start", summary = error, summaryColor = c.error)
-                    }
-                }
-            }
-        }
+        sharingTop(now, mode = 1, onMode = onMode)
 
         if (devices.isEmpty()) {
             item(key = "none") {
@@ -147,6 +110,7 @@ internal fun CastingScreen(tick: Int, onBack: () -> Unit, onOpenSettings: () -> 
                     OneUiRow("No devices yet", summary = "Pair a device in Settings → General")
                 }
             }
+            sharingSettingsLink(onOpenSettings)
             return@OneUiScreen
         }
 
@@ -180,7 +144,7 @@ internal fun CastingScreen(tick: Int, onBack: () -> Unit, onOpenSettings: () -> 
             )
         }
         if (tab == 0 && !rooted) {
-            footnote("Casting your app needs root or Shizuku (Settings → App casting) on this device.", key = "need-root")
+            footnote("Sharing one of your apps needs root or Shizuku (Settings → General) on this device.", key = "need-root")
         }
         if (tab == 1) {
             footnote("Runs one of ${targetPeer?.name ?: "the device"}'s apps here. It needs root or Shizuku over there.", key = "their-note")
@@ -210,16 +174,12 @@ internal fun CastingScreen(tick: Int, onBack: () -> Unit, onOpenSettings: () -> 
             }
         }
 
-        item(key = "settings") {
-            OneUiGroup(Modifier.padding(top = 16.dp)) {
-                OneUiRow("App casting settings", summary = "Picture quality", onClick = onOpenSettings, trailing = { Chevron() })
-            }
-        }
         footnote(
-            "The app runs on its own screen on the device that has it, so that device stays free to use. " +
-                "Works over the same Wi-Fi or Wi-Fi Direct, never the internet.",
+            "The app runs on its own screen, so the device it comes from stays free to use. Needs both devices " +
+                "on the same Wi-Fi or near each other.",
             key = "cast-footer",
         )
+        sharingSettingsLink(onOpenSettings)
     }
 }
 
@@ -243,35 +203,7 @@ private fun CastAppRow(app: CastApp, enabled: Boolean, onClick: () -> Unit) {
     )
 }
 
-/** Settings → App casting: picture quality and Shizuku, both shared with mirroring. */
-@Composable
-internal fun CastingSettingsScreen(onBack: () -> Unit) {
-    val ctx = LocalContext.current
-    val c = OneUi.colors
-    var quality by remember { mutableIntStateOf(SyncPrefs.mirrorQuality(ctx)) }
-    OneUiScreen(
-        title = "App casting",
-        navigationIcon = R.drawable.ic_back,
-        onNavigate = onBack,
-        subtitle = { Text("Settings", style = MaterialTheme.typography.bodyMedium, color = c.textSecondary) },
-    ) {
-        sectionHeader("Picture quality")
-        item(key = "quality") {
-            OneUiSegmented(listOf("720p", "1080p", "Full"), quality, {
-                quality = it; SyncPrefs.setMirrorQuality(ctx, it)
-            }, Modifier.padding(top = 4.dp))
-        }
-        footnote(
-            "Shared with screen mirroring. A cast app is sized to fit the window it's shown in, then scaled to this.",
-            key = "q-footer",
-        )
-        wifiDirectSection()
-        shizukuSection()
-        viewerWindowSection()
-    }
-}
-
-/** "Open in a pop-up window", shared by screen mirroring and app casting. */
+/** "Open in a pop-up window", for screen sharing. */
 internal fun LazyListScope.viewerWindowSection() {
     sectionHeader("On this device")
     item(key = "windowed") {
@@ -287,10 +219,4 @@ internal fun LazyListScope.viewerWindowSection() {
             )
         }
     }
-    footnote(
-        "Shared by screen mirroring and app casting. A cast app is laid out again for the window as you " +
-            "resize it; a mirrored screen is scaled to fit. With root or Shizuku the window opens as a pop-up " +
-            "even from the background.",
-        key = "windowed-footer",
-    )
 }

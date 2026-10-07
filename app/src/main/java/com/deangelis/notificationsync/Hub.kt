@@ -62,23 +62,16 @@ enum class Service(
             "device is in your hand.",
         available = true,
     ),
-    Mirroring(
-        "mirroring", "Screen mirroring", R.drawable.ic_screen_mirroring,
-        "Show a device's whole screen on another one, with its sound, and control it from there by " +
-            "touch. Works in both directions between your paired devices.",
-        available = true,
-    ),
-    Casting(
-        "casting", "App casting", R.drawable.ic_app_casting,
-        "Send one of this device's apps to another device and use it there, on its own screen, " +
-            "while the rest of this device stays free. Needs root or Shizuku. Works in both directions.",
+    Sharing(
+        "sharing", "Screen sharing", R.drawable.ic_screen_mirroring,
+        "Show your whole screen, or just one app, on another of your devices and use it there by touch. " +
+            "Works in both directions.",
         available = true,
     ),
     SecondScreen(
         "second_screen", "Second screen", R.drawable.ic_second_screen,
-        "Use this device as a wireless display for your PC, like Samsung's Second Screen but without " +
-            "Samsung: extend or duplicate your PC's screen onto it over Miracast (Win+K), with its sound. " +
-            "Needs root or Shizuku.",
+        "Use this device as a wireless display for your PC: on Windows press Win+K and choose it, then " +
+            "extend or duplicate your desktop onto it. Needs root or Shizuku.",
         available = true,
     ),
 }
@@ -208,24 +201,19 @@ internal fun HomeScreen(tick: Int, onOpen: (Service) -> Unit, onOpenGeneral: () 
                             !sending -> "Receiving only · not sending this device's notifications" to c.textSecondary
                             else -> "On" to c.primary
                         }
-                        Service.Mirroring -> when {
+                        Service.Sharing -> when {
                             mirrorSharing != null -> "Sharing this screen with ${mirrorSharing!!.peerName}" to c.success
                             mirrorViewing != null -> "Watching ${mirrorViewing!!.peerName}" to c.success
-                            !paired -> "Not paired" to c.textSecondary
-                            else -> "Ready" to c.primary
-                        }
-                        Service.Casting -> when {
                             castCasting != null -> "Casting ${castCasting!!.appLabel} to ${castCasting!!.peerName}" to c.success
                             castViewing != null -> "Using ${castViewing!!.appLabel} from ${castViewing!!.peerName}" to c.success
                             !paired -> "Not paired" to c.textSecondary
-                            !rooted -> "Needs root or Shizuku (Settings → App casting)" to c.textSecondary
                             else -> "Ready" to c.primary
                         }
                         Service.SecondScreen -> when {
                             receiver is MiracastReceiver.State.Showing -> "Showing ${(receiver as MiracastReceiver.State.Showing).source}" to c.success
                             receiver !is MiracastReceiver.State.Off -> "Ready as a wireless display" to c.primary
                             rooted -> "Open to use this device as a screen for your PC" to c.primary
-                            !rooted -> "Needs root or Shizuku (Settings → Second screen)" to c.textSecondary
+                            !rooted -> "Needs root or Shizuku (Settings → General)" to c.textSecondary
                             else -> "Ready" to c.primary
                         }
                     }
@@ -287,7 +275,7 @@ internal fun SettingsHomeScreen(onOpenGeneral: () -> Unit, onOpen: (Service) -> 
             OneUiGroup(Modifier.padding(top = 8.dp)) {
                 OneUiRow(
                     title = "General",
-                    summary = "Pairing, devices, app lock, internet sync",
+                    summary = "Pairing, devices, app lock, internet sync, root",
                     leading = { ServiceIcon(R.drawable.ic_settings) },
                     onClick = onOpenGeneral,
                     trailing = { Chevron() },
@@ -303,9 +291,8 @@ internal fun SettingsHomeScreen(onOpenGeneral: () -> Unit, onOpen: (Service) -> 
                         title = s.title,
                         summary = when (s) {
                             Service.Notifications -> "Replies, media controls, sharing"
-                            Service.Mirroring -> "Picture quality, sound, remote control, root"
-                            Service.Casting -> "Picture quality, root"
-                            Service.SecondScreen -> "Resolution, scaling, root"
+                            Service.Sharing -> "Picture quality, sound, remote control"
+                            Service.SecondScreen -> "Resolution, scaling, picture"
                         },
                         enabled = s.available,
                         leading = { ServiceIcon(s.icon, enabled = s.available) },
@@ -354,10 +341,9 @@ internal fun AboutScreen(
                     )
                     Text("Better Ecosystem Services", style = MaterialTheme.typography.titleLarge, color = c.text)
                     Text(
-                        "Makes your devices work together: notifications from one show up on the others, and " +
-                            "screen mirroring and app casting are on the way. Everything travels directly " +
-                            "between your devices over Wi-Fi or Wi-Fi Direct, or through Firebase when they're apart, always " +
-                            "encrypted with your pairing code.",
+                        "Makes your devices work together: share notifications and screens between them, and " +
+                            "use one as a second screen for your PC. Everything is end-to-end encrypted with " +
+                            "your pairing code.",
                         style = MaterialTheme.typography.bodyMedium,
                         color = c.textSecondary,
                     )
@@ -465,11 +451,8 @@ internal fun DeveloperHomeScreen(onOpenGeneral: () -> Unit, onOpenNotifications:
     }
 }
 
-/**
- * "Privileged access" for Settings → Screen mirroring, App casting and Second screen (one setting
- * shared by all three): root, or Shizuku without root.
- */
-internal fun LazyListScope.shizukuSection() {
+/** "Privileged access" in Settings → General, for screen sharing and Second screen: root, or Shizuku without root. */
+internal fun LazyListScope.privilegedSection() {
     sectionHeader("Privileged access")
     item(key = "privileged") {
         val ctx = LocalContext.current
@@ -481,10 +464,8 @@ internal fun LazyListScope.shizukuSection() {
         }
     }
     footnote(
-        "Without privileged access, Android asks for permission every time a screen starts being shared, " +
-            "and apps can't be cast. With it, sharing starts without the prompt and a cast app runs on its own " +
-            "screen, so this device stays free. Shizuku has to be started again after every restart. Shared by " +
-            "screen mirroring, app casting and Second screen.",
+        "Needed to share a single app and for Second screen. It also lets screen sharing start without " +
+            "Android's prompt. Shizuku has to be started again after every restart.",
         key = "privileged-footer",
     )
 }

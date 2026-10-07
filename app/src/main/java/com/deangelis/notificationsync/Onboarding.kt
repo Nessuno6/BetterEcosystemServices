@@ -50,8 +50,7 @@ private val IntroPoints = listOf(
     IntroPoint(
         R.drawable.ic_home,
         "Pick a service on Home",
-        "Notification sync is ready now; screen mirroring and app casting are on the way. Each service " +
-            "explains itself on its page and has its own settings.",
+        "Notification sync, Screen sharing and Second screen. Each one explains itself on its page.",
     ),
     IntroPoint(
         R.drawable.ic_notification_sync,

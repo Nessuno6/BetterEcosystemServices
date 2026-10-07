@@ -10,6 +10,7 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.lazy.LazyListScope
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
@@ -19,6 +20,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
@@ -46,9 +48,111 @@ private fun reachSummary(status: SyncEngine.Status, id: String): String = when (
     SyncEngine.Via.Offline -> "Not connected"
 }
 
-/** The Screen mirroring service page: what's running, and the devices to mirror to or from. */
+/**
+ * The Screen sharing service page: the whole screen (mirroring) or a single app (casting), picked at
+ * the top. It opens on whichever one is running.
+ */
 @Composable
-internal fun MirroringScreen(tick: Int, onBack: () -> Unit, onOpenSettings: () -> Unit) {
+internal fun ScreenSharingScreen(tick: Int, onBack: () -> Unit, onOpenSettings: () -> Unit) {
+    var mode by rememberSaveable {
+        mutableIntStateOf(if (AppCast.casting.value != null || AppCast.viewing.value != null || AppCast.waiting.value != null) 1 else 0)
+    }
+    if (mode == 0) MirroringScreen(onBack, onOpenSettings) { mode = it }
+    else CastingScreen(tick, onBack, onOpenSettings) { mode = it }
+}
+
+/** Everything screen sharing has going on, for the page's subtitle and its "Now" section. */
+internal class SharingNow(
+    val sharing: ScreenMirror.Session?,
+    val viewing: ScreenMirror.Session?,
+    val waiting: ScreenMirror.Session?,
+    val mirrorError: String?,
+    val casting: AppCast.Session?,
+    val castViewing: AppCast.Session?,
+    val castWaiting: AppCast.Session?,
+    val castError: String?,
+) {
+    val summary get() = when {
+        sharing != null -> "Sharing this screen with ${sharing.peerName}"
+        viewing != null -> "Watching ${viewing.peerName}"
+        casting != null -> "Casting ${casting.appLabel} to ${casting.peerName}"
+        castViewing != null -> "Using ${castViewing.appLabel} from ${castViewing.peerName}"
+        waiting != null -> "Waiting for ${waiting.peerName}…"
+        castWaiting != null -> "Waiting for ${castWaiting.peerName}…"
+        else -> "Ready"
+    }
+}
+
+@Composable
+internal fun rememberSharingNow(): SharingNow {
+    val sharing by ScreenMirror.sharing.collectAsState()
+    val viewing by ScreenMirror.viewing.collectAsState()
+    val waiting by ScreenMirror.waiting.collectAsState()
+    val mirrorError by ScreenMirror.error.collectAsState()
+    val casting by AppCast.casting.collectAsState()
+    val castViewing by AppCast.viewing.collectAsState()
+    val castWaiting by AppCast.waiting.collectAsState()
+    val castError by AppCast.error.collectAsState()
+    return SharingNow(sharing, viewing, waiting, mirrorError, casting, castViewing, castWaiting, castError)
+}
+
+/** The top of the Screen sharing page, the same in both modes: what it does, what's running, and the mode. */
+internal fun LazyListScope.sharingTop(n: SharingNow, mode: Int, onMode: (Int) -> Unit) {
+    serviceIntro(Service.Sharing)
+    val idleMirror = n.sharing == null && n.viewing == null && n.waiting == null
+    val idleCast = n.casting == null && n.castViewing == null && n.castWaiting == null
+    if (!idleMirror || !idleCast || n.mirrorError != null || n.castError != null) {
+        sectionHeader("Now")
+        item(key = "now") {
+            val ctx = LocalContext.current
+            val c = OneUi.colors
+            OneUiGroup {
+                n.sharing?.let { s ->
+                    OneUiRow("Sharing this screen", summary = "With ${s.peerName}", leading = { StatusDot(c.success) },
+                        trailing = { OneUiTextAction("Stop") { ScreenMirror.stopSharing(ctx) } })
+                }
+                n.viewing?.let { s ->
+                    OneUiRow("Watching ${s.peerName}", summary = "Its screen is open in its own window", leading = { StatusDot(c.success) })
+                }
+                n.waiting?.let { s ->
+                    OneUiRow("Waiting for ${s.peerName}", summary = "It needs to allow screen sharing over there",
+                        leading = { StatusDot(c.warning) },
+                        trailing = { OneUiTextAction("Cancel") { ScreenMirror.cancelWaiting() } })
+                }
+                n.casting?.let { s ->
+                    OneUiRow("Casting ${s.appLabel}", summary = "Running on ${s.peerName}", leading = { StatusDot(c.success) },
+                        trailing = { OneUiTextAction("Stop") { AppCast.stopCasting(ctx) } })
+                }
+                n.castViewing?.let { s ->
+                    OneUiRow("Using ${s.appLabel}", summary = "From ${s.peerName} · open in its own window", leading = { StatusDot(c.success) })
+                }
+                n.castWaiting?.let { s ->
+                    OneUiRow("Waiting for ${s.peerName}", summary = "It needs root or Shizuku to cast the app",
+                        leading = { StatusDot(c.warning) },
+                        trailing = { OneUiTextAction("Cancel") { AppCast.cancelWaiting() } })
+                }
+                if (idleMirror && n.mirrorError != null) OneUiRow("Didn't start", summary = n.mirrorError, summaryColor = c.error)
+                if (idleCast && n.castError != null) OneUiRow("Didn't start", summary = n.castError, summaryColor = c.error)
+            }
+        }
+    }
+    item(key = "mode") {
+        OneUiSegmented(listOf("Whole screen", "One app"), mode, onMode, Modifier.padding(top = 16.dp))
+    }
+}
+
+/** The link to Settings → Screen sharing at the bottom of the page. */
+internal fun LazyListScope.sharingSettingsLink(onOpenSettings: () -> Unit) {
+    item(key = "settings") {
+        OneUiGroup(Modifier.padding(top = 16.dp)) {
+            OneUiRow("Screen sharing settings", summary = "Picture quality, sound, remote control", onClick = onOpenSettings, trailing = { Chevron() })
+        }
+    }
+}
+
+/** Screen sharing, whole screen: the devices to mirror to or from. */
+@Composable
+private fun MirroringScreen(onBack: () -> Unit, onOpenSettings: () -> Unit, onMode: (Int) -> Unit) {
     val ctx = LocalContext.current
     val c = OneUi.colors
     val status by SyncEngine.status.collectAsState()
@@ -56,7 +160,6 @@ internal fun MirroringScreen(tick: Int, onBack: () -> Unit, onOpenSettings: () -
     val sharing by ScreenMirror.sharing.collectAsState()
     val viewing by ScreenMirror.viewing.collectAsState()
     val waiting by ScreenMirror.waiting.collectAsState()
-    val error by ScreenMirror.error.collectAsState()
     val devices = peers.values.filter { it.active }.sortedWith(
         compareBy({ !ScreenMirror.canReach(it.id) }, { it.name.lowercase() })
     )
@@ -70,60 +173,14 @@ internal fun MirroringScreen(tick: Int, onBack: () -> Unit, onOpenSettings: () -
         }
     }
 
+    val now = rememberSharingNow()
     OneUiScreen(
-        title = "Screen mirroring",
+        title = Service.Sharing.title,
         navigationIcon = R.drawable.ic_back,
         onNavigate = onBack,
-        subtitle = {
-            Text(
-                when {
-                    sharing != null -> "Sharing this screen with ${sharing!!.peerName}"
-                    viewing != null -> "Watching ${viewing!!.peerName}"
-                    waiting != null -> "Waiting for ${waiting!!.peerName}…"
-                    else -> "Ready"
-                },
-                style = MaterialTheme.typography.bodyMedium,
-                color = c.textSecondary,
-            )
-        },
+        subtitle = { Text(now.summary, style = MaterialTheme.typography.bodyMedium, color = c.textSecondary) },
     ) {
-        serviceIntro(Service.Mirroring)
-
-        // What's running right now
-        val active = sharing != null || viewing != null || waiting != null || error != null
-        if (active) {
-            sectionHeader("Now")
-            item(key = "now") {
-                OneUiGroup {
-                    sharing?.let { s ->
-                        OneUiRow(
-                            title = "Sharing this screen",
-                            summary = "With ${s.peerName}",
-                            leading = { StatusDot(c.success) },
-                            trailing = { OneUiTextAction("Stop") { ScreenMirror.stopSharing(ctx) } },
-                        )
-                    }
-                    viewing?.let { s ->
-                        OneUiRow(
-                            title = "Watching ${s.peerName}",
-                            summary = "Its screen is open in its own window",
-                            leading = { StatusDot(c.success) },
-                        )
-                    }
-                    waiting?.let { s ->
-                        OneUiRow(
-                            title = "Waiting for ${s.peerName}",
-                            summary = "It needs to allow screen sharing over there",
-                            leading = { StatusDot(c.warning) },
-                            trailing = { OneUiTextAction("Cancel") { ScreenMirror.cancelWaiting() } },
-                        )
-                    }
-                    if (error != null && sharing == null && viewing == null && waiting == null) {
-                        OneUiRow(title = "Didn't start", summary = error, summaryColor = c.error)
-                    }
-                }
-            }
-        }
+        sharingTop(now, mode = 0, onMode = onMode)
 
         sectionHeader("Show this screen on")
         deviceList(devices, status, enabled = sharing == null, key = "share") { p ->
@@ -135,31 +192,15 @@ internal fun MirroringScreen(tick: Int, onBack: () -> Unit, onOpenSettings: () -
             tryDevice(p) { ScreenMirror.requestView(p.id, p.name) }
         }
         footnote(
-            "Mirroring needs both devices on the same Wi-Fi, or linked over Wi-Fi Direct; it never goes over " +
-                "the internet. Android asks before a screen is shared (unless Shizuku or root is on), " +
-                "and protected content like streaming video shows as black.",
+            "Needs both devices on the same Wi-Fi or near each other. Protected content like streaming video " +
+                "shows as black.",
             key = "mirror-footer",
         )
-
-        sectionHeader("On this device")
-        item(key = "setup") {
-            OneUiGroup {
-                RemoteControlRow(tick)
-                GroupDivider()
-                SoundRow(tick)
-                GroupDivider()
-                OneUiRow(
-                    title = "Mirroring settings",
-                    summary = "Picture quality and more",
-                    onClick = onOpenSettings,
-                    trailing = { Chevron() },
-                )
-            }
-        }
+        sharingSettingsLink(onOpenSettings)
     }
 }
 
-private fun androidx.compose.foundation.lazy.LazyListScope.deviceList(
+private fun LazyListScope.deviceList(
     devices: List<PeerInfo>,
     status: SyncEngine.Status,
     enabled: Boolean,
@@ -249,14 +290,14 @@ private fun SoundRow(tick: Int) {
     )
 }
 
-/** Settings → Screen mirroring. */
+/** Settings → Screen sharing. */
 @Composable
-internal fun MirroringSettingsScreen(tick: Int, onBack: () -> Unit) {
+internal fun SharingSettingsScreen(tick: Int, onBack: () -> Unit) {
     val ctx = LocalContext.current
     val c = OneUi.colors
     var quality by remember { mutableIntStateOf(SyncPrefs.mirrorQuality(ctx)) }
     OneUiScreen(
-        title = "Screen mirroring",
+        title = Service.Sharing.title,
         navigationIcon = R.drawable.ic_back,
         onNavigate = onBack,
         subtitle = { Text("Settings", style = MaterialTheme.typography.bodyMedium, color = c.textSecondary) },
@@ -269,8 +310,7 @@ internal fun MirroringSettingsScreen(tick: Int, onBack: () -> Unit) {
             }, Modifier.padding(top = 4.dp))
         }
         footnote(
-            "For this screen when it's shared. 1080p is sharp and smooth on most Wi-Fi; Full uses the screen's own " +
-                "resolution and needs a fast link; 720p suits Wi-Fi Direct over a distance or busy networks.",
+            "For this device's screen or apps when they're shared. 720p suits a weak connection.",
             key = "quality-footer",
         )
         sectionHeader("This device")
@@ -282,21 +322,19 @@ internal fun MirroringSettingsScreen(tick: Int, onBack: () -> Unit) {
             }
         }
         footnote(
-            "Remote control only replays what you do on the device showing this screen, while it's being shown. " +
-                "Sound is captured from apps, not the microphone; apps that block recording stay silent.",
+            "Remote control only works while this screen is being shown on your other device.",
             key = "this-footer",
         )
         wifiDirectSection()
-        shizukuSection()
         viewerWindowSection()
     }
 }
 
 /**
- * Wi-Fi Direct, shared by screen mirroring and app casting: the only things that use it. It needs
- * Android's Nearby devices permission; without it they stream over the Wi-Fi instead.
+ * Wi-Fi Direct, used only by screen sharing. It needs Android's Nearby devices permission; without
+ * it, sharing streams over the Wi-Fi instead.
  */
-internal fun androidx.compose.foundation.lazy.LazyListScope.wifiDirectSection() {
+internal fun LazyListScope.wifiDirectSection() {
     sectionHeader("Wi-Fi Direct")
     item(key = "direct") {
         val ctx = LocalContext.current
@@ -314,8 +352,8 @@ internal fun androidx.compose.foundation.lazy.LazyListScope.wifiDirectSection() 
         OneUiGroup {
             OneUiRow(
                 title = "Nearby devices",
-                summary = if (permitted) "Allowed · mirroring and casting link directly to your other device"
-                else "Allow it so mirroring and casting can link directly to your other device",
+                summary = if (permitted) "Allowed · screen sharing links directly to your other device"
+                else "Allow it so screen sharing can link directly to your other device",
                 summaryColor = if (permitted) c.textSecondary else c.primary,
                 leading = { Icon(painterResource(R.drawable.ic_wifi_direct), null, tint = c.primary, modifier = Modifier.size(24.dp)) },
                 onClick = { if (!permitted) launcher.launch(Manifest.permission.NEARBY_WIFI_DEVICES) },
@@ -326,8 +364,7 @@ internal fun androidx.compose.foundation.lazy.LazyListScope.wifiDirectSection() 
         }
     }
     footnote(
-        "Screen mirroring and app casting link over Wi-Fi Direct while they run, and the link closes when " +
-            "they end. Notifications never use it: they sync on the same Wi-Fi or over the internet.",
+        "Screen sharing links over Wi-Fi Direct while it runs. Notifications never use it.",
         key = "direct-footer",
     )
 }

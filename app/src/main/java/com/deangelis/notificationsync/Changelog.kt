@@ -8,6 +8,8 @@ object Changelog {
         Release(
             "2.5",
             listOf(
+                "Screen mirroring and app casting are now one service: Screen sharing",
+                "Root and Shizuku are in Settings → General",
                 "Second screen works with Samsung DeX and Smart View from a Galaxy phone",
                 "Phones can be a Second screen too",
                 "Wi-Fi Direct is now only used for screen mirroring and app casting",
