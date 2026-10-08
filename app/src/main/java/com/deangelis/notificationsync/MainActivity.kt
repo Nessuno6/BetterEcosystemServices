@@ -1302,7 +1302,7 @@ private fun NotifAccessScreen(onBack: () -> Unit, onOpenFolder: () -> Unit) {
     val items by Sharing.items.collectAsState()
     // Every device we know, grouped by the Google account it's signed in with. Accounts first by
     // name; "Not signed in" (LAN-only devices) last.
-    val byAccount = peers.values.sortedBy { it.name.lowercase() }.groupBy { it.account }
+    val byAccount = peers.values.filter { !it.pc }.sortedBy { it.name.lowercase() }.groupBy { it.account }
     val accounts = byAccount.keys.sortedWith(compareBy({ it == null }, { it ?: "" }))
 
     OneUiScreen(
@@ -1354,7 +1354,7 @@ private fun NotifAccessScreen(onBack: () -> Unit, onOpenFolder: () -> Unit) {
                         enabled = !offline || p.id in active || p.id in pending,
                         leading = {
                             Icon(
-                                painterResource(if (p.tablet) R.drawable.ic_tablet else R.drawable.ic_phone), null,
+                                painterResource(p.icon), null,
                                 tint = if (offline) c.textSecondary else c.primary, modifier = Modifier.size(28.dp),
                             )
                         },
@@ -2373,7 +2373,7 @@ private fun DeviceRow(peer: PeerInfo, status: SyncEngine.Status, onOptions: () -
         onClick = onOptions,
         leading = {
             Icon(
-                painterResource(if (peer.tablet) R.drawable.ic_tablet else R.drawable.ic_phone), null,
+                painterResource(peer.icon), null,
                 tint = if (peer.enabled) c.primary else c.textSecondary,
                 modifier = Modifier.size(28.dp),
             )

@@ -160,7 +160,7 @@ private fun MirroringScreen(onBack: () -> Unit, onOpenSettings: () -> Unit, onMo
     val sharing by ScreenMirror.sharing.collectAsState()
     val viewing by ScreenMirror.viewing.collectAsState()
     val waiting by ScreenMirror.waiting.collectAsState()
-    val devices = peers.values.filter { it.active }.sortedWith(
+    val devices = peers.values.filter { it.active && !it.pc }.sortedWith(
         compareBy({ !ScreenMirror.canReach(it.id) }, { it.name.lowercase() })
     )
 
@@ -223,7 +223,7 @@ private fun LazyListScope.deviceList(
                     enabled = enabled,
                     leading = {
                         Icon(
-                            painterResource(if (p.tablet) R.drawable.ic_tablet else R.drawable.ic_phone), null,
+                            painterResource(p.icon), null,
                             tint = if (reachable) c.primary else c.textSecondary, modifier = Modifier.size(28.dp),
                         )
                     },

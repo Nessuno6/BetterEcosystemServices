@@ -74,7 +74,7 @@ internal fun CastingScreen(tick: Int, onBack: () -> Unit, onOpenSettings: () -> 
     val peers by SyncEngine.peers.collectAsState()
     val rooted = remember(tick) { Privileged.enabled(ctx) }
 
-    val devices = peers.values.filter { it.active }.sortedWith(
+    val devices = peers.values.filter { it.active && !it.pc }.sortedWith(
         compareBy({ !AppCast.canReach(it.id) }, { it.name.lowercase() })
     )
     // Your pick stays put as peers/status refresh; it only changes if the chosen device disappears.
@@ -127,7 +127,7 @@ internal fun CastingScreen(tick: Int, onBack: () -> Unit, onOpenSettings: () -> 
                         summaryColor = if (p.id == target) c.primary else c.textSecondary,
                         enabled = canReach,
                         leading = {
-                            Icon(painterResource(if (p.tablet) R.drawable.ic_tablet else R.drawable.ic_phone), null,
+                            Icon(painterResource(p.icon), null,
                                 tint = if (p.id == target) c.primary else c.textSecondary, modifier = Modifier.size(28.dp))
                         },
                         onClick = { target = p.id },

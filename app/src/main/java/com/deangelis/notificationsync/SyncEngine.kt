@@ -629,6 +629,7 @@ object SyncEngine {
                 allowed = allowed,
                 blocksUs = blocksUs,
                 tablet = msg.optBoolean("tablet"),
+                pc = msg.optBoolean("pc"),
                 account = msg.optString("account").takeIf { !msg.isNull("account") && it.isNotEmpty() },
                 // Drop queued requests it has now applied.
                 pending = p.pending.filterNot { (pkg, on) -> (pkg in allowed) == on || pkg !in installed },
