@@ -263,9 +263,9 @@ private fun App(tick: Int) {
     val topLevel = isTab(screen)
     // Detail screens return to the tab (or screen) they were opened from.
     fun parentOf(s: String) = when (s) {
-        "notifications", "sharing", "second_screen" -> "home"
+        "notifications", "sharing", "second_screen", "files" -> "home"
         "apps", "persistent", "history" -> "notifications"
-        "set_general", "set_notifications", "set_sharing", "set_second_screen" -> "settings"
+        "set_general", "set_notifications", "set_sharing", "set_second_screen", "set_files" -> "settings"
         "devices", "networks" -> "set_general"
         "intro", "changelog" -> "about"
         "dev_general", "dev_notifications" -> "developer"
@@ -373,6 +373,7 @@ private fun App(tick: Int) {
             "history" -> HistoryScreen(onBack = ::back)
             "sharing" -> ScreenSharingScreen(tick, onBack = ::back, onOpenSettings = { navigate("set_sharing") })
             "second_screen" -> SecondScreenScreen(tick, onBack = ::back, onOpenSettings = { navigate("set_second_screen") })
+            "files" -> FilesScreen(tick, onBack = ::back, onOpenSettings = { navigate("set_files") })
 
             // Settings
             "settings" -> SettingsHomeScreen(
@@ -382,6 +383,7 @@ private fun App(tick: Int) {
                         Service.Notifications -> navigate("set_notifications")
                         Service.Sharing -> navigate("set_sharing")
                         Service.SecondScreen -> navigate("set_second_screen")
+                        Service.Files -> navigate("set_files")
                     }
                 },
             )
@@ -394,6 +396,7 @@ private fun App(tick: Int) {
             "set_notifications" -> NotificationSettingsScreen(tick, onBack = ::back)
             "set_sharing" -> SharingSettingsScreen(tick, onBack = ::back)
             "set_second_screen" -> ReceiverSettingsScreen(onBack = ::back)
+            "set_files" -> FilesSettingsScreen(tick, onBack = ::back)
             "devices" -> DevicesScreen(onBack = ::back, onOpenPairing = { navigate("set_general") })
             "networks" -> TrustedNetworksScreen(tick, onBack = ::back)
 
@@ -702,6 +705,37 @@ private fun GeneralSettingsScreen(tick: Int, onBack: () -> Unit, onOpenDevices: 
             "Its preview is hidden in recent apps while locked. " +
                 "Notifications from your other devices keep showing as usual.",
             key = "security-footer",
+        )
+
+        sectionHeader("Clipboard")
+        item(key = "clipboard") {
+            var clip by remember { mutableStateOf(SyncPrefs.clipboardSync(ctx)) }
+            val background by ClipSync.backgroundActive.collectAsState()
+            val rooted = remember(tick) { Privileged.enabled(ctx) }
+            OneUiGroup {
+                OneUiSwitchRow(
+                    title = "Clipboard sync",
+                    summary = when {
+                        !clip -> "Copy on one device, paste on another"
+                        background -> "On · text you copy is shared with your devices, even in the background"
+                        rooted -> "On · starting background access…"
+                        else -> "On · works while the app is open; turn on root or Shizuku for the background"
+                    },
+                    checked = clip,
+                    onCheckedChange = {
+                        clip = it
+                        SyncPrefs.setClipboardSync(ctx, it)
+                        ClipSync.settingChanged(ctx)
+                    },
+                )
+            }
+        }
+        footnote(
+            "Shares the text you copy between your devices, both ways, encrypted with your pairing code. " +
+                "Passwords and one-time codes that apps mark sensitive are never shared. Android only lets apps " +
+                "read the clipboard in the background with root or Shizuku; without them, it's shared while the " +
+                "app is open.",
+            key = "clipboard-footer",
         )
 
         privilegedSection()
@@ -1190,6 +1224,61 @@ private fun DevNotificationsScreen(onBack: () -> Unit, onOpenNotifAccess: () -> 
                 "biometric authentication, and can stop it any time.",
             key = "notifaccess-footer",
         )
+
+        sectionHeader("Smart Calendar Sync")
+        item(key = "caltest") { CalendarTestCard() }
+        footnote(
+            "Try Smart Calendar Sync on your PC with a test conversation, as if it had come from this phone: one message " +
+                "per line, \"Name: text\", \"Me:\" is you. It shows as \"Test\" in the PC's audit log.",
+            key = "caltest-footer",
+        )
+    }
+}
+
+/** Developer option: a test conversation for Smart Calendar Sync on the PCs. */
+@Composable
+private fun CalendarTestCard() {
+    val ctx = LocalContext.current
+    val c = OneUi.colors
+    var chat by remember { mutableStateOf("Marco") }
+    var text by remember { mutableStateOf("") }
+    var group by remember { mutableStateOf(false) }
+    var readNow by remember { mutableStateOf(true) }
+    OneUiGroup {
+        Column(Modifier.padding(24.dp), verticalArrangement = Arrangement.spacedBy(14.dp)) {
+            Text("Test conversation", style = MaterialTheme.typography.bodyLarge, color = c.text)
+            OneUiTextField(value = chat, onValueChange = { chat = it }, placeholder = "Chat name")
+            OneUiTextField(
+                value = text,
+                onValueChange = { text = it },
+                placeholder = "Marco: Cena domani alle 20?\nMe: Perfetto, ci sono",
+                singleLine = false,
+            )
+        }
+        GroupDivider()
+        OneUiSwitchRow(title = "Group chat", checked = group, onCheckedChange = { group = it })
+        GroupDivider()
+        OneUiSwitchRow(
+            title = "Read it right away",
+            summary = "Process now on the PC, instead of waiting for the next run",
+            checked = readNow,
+            onCheckedChange = { readNow = it },
+        )
+        Column(Modifier.padding(start = 24.dp, end = 24.dp, bottom = 24.dp, top = 8.dp)) {
+            OneUiButton(
+                "Send to the PC",
+                onClick = {
+                    PhoneCalendar.sendTest(chat.trim().ifEmpty { "Test" }, group, text, readNow) { sent ->
+                        ContextCompat.getMainExecutor(ctx).execute {
+                            Toast.makeText(ctx, if (sent) "Sent: see Smart Calendar Sync on the PC" else "No PC connected", Toast.LENGTH_SHORT).show()
+                        }
+                    }
+                    if (text.isNotBlank()) text = ""
+                },
+                enabled = text.isNotBlank(),
+                modifier = Modifier.fillMaxWidth(),
+            )
+        }
     }
 }
 
@@ -1620,6 +1709,19 @@ private fun NotificationSyncScreen(
                     onClick = onOpenApps,
                     trailing = {
                         Icon(painterResource(R.drawable.ic_chevron), null, tint = c.textSecondary, modifier = Modifier.size(20.dp))
+                    },
+                )
+                GroupDivider()
+                var allToPcs by remember { mutableStateOf(SyncPrefs.allToPcs(ctx)) }
+                OneUiSwitchRow(
+                    title = "All notifications to your PCs",
+                    summary = "Every app, new ones too, goes to your PCs (for Smart Calendar Sync and the daily summary). " +
+                        "The apps above still go to all your devices.",
+                    checked = allToPcs,
+                    onCheckedChange = {
+                        allToPcs = it
+                        SyncPrefs.setAllToPcs(ctx, it)
+                        SyncEngine.resync()
                     },
                 )
                 GroupDivider()

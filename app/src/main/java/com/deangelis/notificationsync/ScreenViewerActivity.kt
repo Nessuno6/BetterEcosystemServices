@@ -530,7 +530,7 @@ open class ScreenViewerActivity : ComponentActivity() {
         val crypto = SyncEngine.cryptoOrNull() ?: return end("Not paired")
         // Streams always go over Wi-Fi Direct: both devices link for the session (see SyncEngine),
         // so wait for it. Only if it can't come up here does the stream fall back to the Wi-Fi.
-        if (!SyncEngine.hasDirect(peer) && WifiDirect.canLink()) {
+        if (!SyncEngine.isPc(peer) && !SyncEngine.hasDirect(peer) && WifiDirect.canLink()) {
             runOnUiThread { status.value = "Linking with $peerName over Wi-Fi Direct…" }
             val until = System.currentTimeMillis() + DIRECT_WAIT_MS
             while (!SyncEngine.hasDirect(peer) && WifiDirect.canLink() && System.currentTimeMillis() < until) {

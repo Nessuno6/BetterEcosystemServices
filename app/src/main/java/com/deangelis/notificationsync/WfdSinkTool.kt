@@ -43,6 +43,9 @@ object WfdSinkTool {
         override fun getDisplay(): android.view.Display = throw UnsupportedOperationException()
     }
 
+    /** Also announce input support (UIBC) in the Wi-Fi Direct advertisement. */
+    private var withInput = true
+
     private lateinit var manager: WifiP2pManager
     private lateinit var channel: WifiP2pManager.Channel
     private val main by lazy { Handler(Looper.getMainLooper()) }
@@ -53,7 +56,8 @@ object WfdSinkTool {
     @JvmStatic
     fun main(args: Array<String>) {
         if (Looper.getMainLooper() == null) Looper.prepareMainLooper()
-        val name = args.getOrNull(0)
+        val name = args.getOrNull(0)?.takeIf { it.isNotEmpty() }
+        withInput = args.getOrNull(1) != "noinput"
         try {
             val binder = Class.forName("android.os.ServiceManager").getMethod("getService", String::class.java)
                 .invoke(null, "wifip2p") as IBinder
@@ -86,9 +90,37 @@ object WfdSinkTool {
             maxThroughput = 300
         }
         manager.setWfdInfo(channel, info, object : WifiP2pManager.ActionListener {
-            override fun onSuccess() { out(JSONObject().put("event", "ready")); listen() }
+            override fun onSuccess() { if (withInput) advertiseInput(); out(JSONObject().put("event", "ready")); listen() }
             override fun onFailure(reason: Int) = error("setWfdInfo failed ($reason)")
         })
+    }
+
+    /**
+     * Windows only offers touch and pen input to a display that says in its Wi-Fi Direct announcement
+     * that it takes input back (UIBC): the "WFD Extended Capability" subelement, bit 0. Android's
+     * setWfdInfo doesn't send that subelement, so it goes out in a second Wi-Fi Display element.
+     */
+    private fun advertiseInput() {
+        // Vendor-specific element: WFA OUI 50:6F:9A, type 0x0A (Wi-Fi Display). A complete one, since a
+        // source may read only the first it finds: subelement 0 (device info: primary sink, session
+        // available; control port 7236; 300 Mbit/s), then subelement 7 (extended capability: UIBC).
+        val wfd = byteArrayOf(
+            0x50, 0x6F, 0x9A.toByte(), 0x0A,
+            0x00, 0x00, 0x06, 0x00, 0x11, 0x1C, 0x44, 0x01, 0x2C,
+            0x07, 0x00, 0x02, 0x00, 0x01,
+        )
+        runCatching {
+            val ie = android.net.wifi.ScanResult.InformationElement(221, 0, wfd)
+            WifiP2pManager::class.java.getMethod(
+                "setVendorElements", WifiP2pManager.Channel::class.java, List::class.java, WifiP2pManager.ActionListener::class.java,
+            ).invoke(manager, channel, listOf(ie), object : WifiP2pManager.ActionListener {
+                override fun onSuccess() { System.err.println("WfdSinkTool: input capability advertised") }
+                override fun onFailure(reason: Int) = error("setVendorElements failed ($reason)")
+            })
+        }.onFailure {
+            val t = (it as? java.lang.reflect.InvocationTargetException)?.targetException ?: it
+            error("setVendorElements: $t")
+        }
     }
 
     /** Discoverable: answer the source's search. Peer discovery keeps the radio listening. */
@@ -163,6 +195,11 @@ object WfdSinkTool {
 
     private fun quit() {
         main.post {
+            runCatching {
+                WifiP2pManager::class.java.getMethod(
+                    "setVendorElements", WifiP2pManager.Channel::class.java, List::class.java, WifiP2pManager.ActionListener::class.java,
+                ).invoke(manager, channel, emptyList<Any>(), null)
+            }
             manager.setWfdInfo(channel, WifiP2pWfdInfo().apply { isEnabled = false }, null)
             manager.stopPeerDiscovery(channel, null)
             main.postDelayed({ System.exit(0) }, 300)

@@ -160,7 +160,7 @@ private fun MirroringScreen(onBack: () -> Unit, onOpenSettings: () -> Unit, onMo
     val sharing by ScreenMirror.sharing.collectAsState()
     val viewing by ScreenMirror.viewing.collectAsState()
     val waiting by ScreenMirror.waiting.collectAsState()
-    val devices = peers.values.filter { it.active && !it.pc }.sortedWith(
+    val devices = peers.values.filter { it.active }.sortedWith(
         compareBy({ !ScreenMirror.canReach(it.id) }, { it.name.lowercase() })
     )
 

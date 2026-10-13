@@ -43,6 +43,19 @@ object Privileged {
         null -> null
     }
 
+    /**
+     * Like [process], but runs as the ADB shell (uid 2000) even under root. Reading the clipboard in
+     * the background is tied to the shell's identity (see [ClipReader]); root (uid 0) would fail the
+     * owner check. Shizuku already runs as the shell; under root we ask `su` for the shell uid, with a
+     * plain root shell as the fallback when the root manager doesn't support that.
+     */
+    fun processAsShell(c: Context, command: String): Process? = when (backend(c)) {
+        Backend.Root -> runCatching { ProcessBuilder("su", "2000", "-c", command).start() }.getOrNull()
+            ?: runCatching { ProcessBuilder("su", "-c", command).start() }.getOrNull()
+        Backend.Shizuku -> shizukuProcess(arrayOf("sh", "-c", command))
+        null -> null
+    }
+
     /** Runs one command with privileges and waits for it (up to 10 s). Never on the main thread. */
     fun run(c: Context, command: String): Boolean {
         val p = process(c, command) ?: return false

@@ -333,7 +333,7 @@ class RtspSink(
         const val RTP_PORT = 19000
         const val AUDIO_CODECS = "AAC 00000001 00, LPCM 00000002 00"
         /** Touches here go back to the source (UIBC), so the PC can be used from this screen. */
-        const val UIBC = "input_category_list=GENERIC;generic_cap_list=Mouse, SingleTouch, MultiTouch;hidc_cap_list=none;port=none"
+        const val UIBC = "input_category_list=GENERIC, HIDC;generic_cap_list=Mouse, SingleTouch, MultiTouch;hidc_cap_list=MultiTouch/USB;port=none"
 
         val CEA = listOf(640 to 480, 720 to 480, 720 to 480, 720 to 576, 720 to 576, 1280 to 720, 1280 to 720, 1920 to 1080,
             1920 to 1080, 1920 to 1080, 1280 to 720, 1280 to 720, 1920 to 1080, 1920 to 1080, 1920 to 1080, 1280 to 720, 1920 to 1080)

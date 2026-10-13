@@ -1,0 +1,233 @@
+package com.deangelis.notificationsync
+
+import android.Manifest
+import android.app.NotificationChannel
+import android.app.NotificationManager
+import android.app.PendingIntent
+import android.content.ContentResolver
+import android.content.ContentUris
+import android.content.ContentValues
+import android.content.Context
+import android.content.Intent
+import android.content.pm.PackageManager
+import android.net.Uri
+import android.os.Bundle
+import android.os.SystemClock
+import android.provider.CalendarContract.Calendars
+import android.provider.CalendarContract.Events
+import android.provider.Settings
+import android.util.Log
+import androidx.activity.ComponentActivity
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.core.app.NotificationCompat
+import androidx.core.graphics.drawable.IconCompat
+import org.json.JSONArray
+import org.json.JSONObject
+import java.util.TimeZone
+import java.util.concurrent.Executors
+
+/**
+ * Smart Calendar Sync on the PC finds plans in your chats; the ones you confirm there can go into a
+ * calendar on this phone. Samsung Calendar has no API a PC could reach, so the PC asks over the same
+ * encrypted channel as everything else, and this writes through Android's calendar storage, which
+ * Samsung Calendar (or any calendar app) shows and the calendar's account (Samsung, Google, or this
+ * phone only) syncs.
+ *
+ * Every request carries a "req" the answer repeats:
+ *  - "calList" → "calLists" with the calendars events can be added to;
+ *  - "calPut" → "calDone" with "eventId": adds the event, or updates it if it's already here;
+ *  - "calDel" → "calDone": removes it.
+ * Without calendar access the answer is ok=false, why="permission", and a notification asks for it.
+ */
+object PhoneCalendar {
+    private const val TAG = "PhoneCalendar"
+    private const val CHANNEL = "calendar"
+    private const val NOTICE_ID = 7101
+
+    val PERMISSIONS = arrayOf(Manifest.permission.READ_CALENDAR, Manifest.permission.WRITE_CALENDAR)
+
+    /** Calendar storage is a content provider: off the network threads, one request at a time. */
+    private val worker = Executors.newSingleThreadExecutor()
+
+    fun granted(ctx: Context) = PERMISSIONS.all { ctx.checkSelfPermission(it) == PackageManager.PERMISSION_GRANTED }
+
+    fun onMessage(ctx: Context, senderId: String, name: String, msg: JSONObject) = worker.execute {
+        val t = msg.optString("t")
+        val reply = JSONObject()
+            .put("t", if (t == "calList") "calLists" else "calDone")
+            .put("req", msg.optString("req"))
+        try {
+            if (!granted(ctx)) {
+                askForAccess(ctx, name)
+                reply.put("ok", false).put("why", "permission")
+            } else when (t) {
+                "calList" -> reply.put("ok", true).put("items", list(ctx.contentResolver))
+                "calPut" -> put(ctx.contentResolver, msg)
+                    ?.let { reply.put("ok", true).put("eventId", it) }
+                    ?: reply.put("ok", false).put("why", "calendar")
+                "calDel" -> {
+                    delete(ctx.contentResolver, msg.optLong("eventId"))
+                    reply.put("ok", true)
+                }
+            }
+        } catch (e: Exception) {
+            Log.w(TAG, "$t failed", e)
+            reply.put("ok", false).put("why", e.message ?: e.javaClass.simpleName)
+        }
+        SyncEngine.sendTo(senderId, reply)
+    }
+
+    // ------------------------------------------------------------- calendar storage
+
+    /** The visible calendars this app may add to (contributor access or more), the main one marked. */
+    private fun list(cr: ContentResolver): JSONArray {
+        val out = JSONArray()
+        cr.query(
+            Calendars.CONTENT_URI,
+            arrayOf(Calendars._ID, Calendars.CALENDAR_DISPLAY_NAME, Calendars.ACCOUNT_NAME, Calendars.ACCOUNT_TYPE, Calendars.IS_PRIMARY),
+            "${Calendars.CALENDAR_ACCESS_LEVEL} >= ? AND ${Calendars.VISIBLE} = 1",
+            arrayOf(Calendars.CAL_ACCESS_CONTRIBUTOR.toString()),
+            null,
+        )?.use { c ->
+            while (c.moveToNext()) {
+                out.put(JSONObject()
+                    .put("id", c.getLong(0))
+                    .put("name", c.getString(1)?.takeIf { it.isNotBlank() } ?: "Calendar")
+                    .put("account", accountLabel(c.getString(2), c.getString(3)))
+                    .put("primary", !c.isNull(4) && c.getInt(4) == 1))
+            }
+        }
+        return out
+    }
+
+    private fun accountLabel(name: String?, type: String?): String = when {
+        type == "com.osp.app.signin" -> "Samsung account"
+        type == "com.google" -> "Google · ${name.orEmpty()}"
+        type.equals("local", ignoreCase = true) -> "This phone only"
+        else -> name.orEmpty()
+    }
+
+    /** Adds or updates the event; its id here, or null when the calendar asked for is gone. */
+    private fun put(cr: ContentResolver, m: JSONObject): Long? {
+        val calendar = m.optLong("calendar")
+        if (!calendarExists(cr, calendar)) return null
+        val uid = m.optString("uid")
+        val allDay = m.optBoolean("allDay")
+        val values = ContentValues().apply {
+            put(Events.TITLE, m.optString("title"))
+            put(Events.DTSTART, m.optLong("start"))
+            put(Events.DTEND, m.optLong("end"))
+            put(Events.ALL_DAY, if (allDay) 1 else 0)
+            // All-day events are stored at midnight UTC, as Android's calendar requires.
+            put(Events.EVENT_TIMEZONE, if (allDay) "UTC" else m.optString("tz").ifEmpty { TimeZone.getDefault().id })
+            put(Events.EVENT_LOCATION, if (m.isNull("location")) null else m.optString("location"))
+            put(Events.DESCRIPTION, m.optString("description"))
+            put(Events.STATUS, Events.STATUS_CONFIRMED)
+            if (uid.isNotEmpty()) put(Events.UID_2445, uid)
+        }
+        // The event it was added as; failing that (deleted here meanwhile, or an answer that got lost) the one with its uid.
+        val existing = m.optLong("eventId").takeIf { it > 0 && eventExists(cr, it) }
+            ?: uid.takeIf { it.isNotEmpty() }?.let { findByUid(cr, calendar, it) }
+        if (existing != null) {
+            cr.update(ContentUris.withAppendedId(Events.CONTENT_URI, existing), values, null, null)
+            return existing
+        }
+        values.put(Events.CALENDAR_ID, calendar)
+        return cr.insert(Events.CONTENT_URI, values)?.let { ContentUris.parseId(it) }
+    }
+
+    private fun delete(cr: ContentResolver, id: Long) {
+        // Already gone is fine.
+        if (id > 0) cr.delete(ContentUris.withAppendedId(Events.CONTENT_URI, id), null, null)
+    }
+
+    private fun calendarExists(cr: ContentResolver, id: Long) =
+        cr.query(ContentUris.withAppendedId(Calendars.CONTENT_URI, id), arrayOf(Calendars._ID), null, null, null)
+            ?.use { it.moveToFirst() } == true
+
+    private fun eventExists(cr: ContentResolver, id: Long) =
+        cr.query(ContentUris.withAppendedId(Events.CONTENT_URI, id), arrayOf(Events._ID), "${Events.DELETED} = 0", null, null)
+            ?.use { it.moveToFirst() } == true
+
+    private fun findByUid(cr: ContentResolver, calendar: Long, uid: String): Long? =
+        cr.query(
+            Events.CONTENT_URI, arrayOf(Events._ID),
+            "${Events.CALENDAR_ID} = ? AND ${Events.UID_2445} = ? AND ${Events.DELETED} = 0",
+            arrayOf(calendar.toString(), uid), null,
+        )?.use { if (it.moveToFirst()) it.getLong(0) else null }
+
+    // ------------------------------------------------------------- access
+
+    /** A notification that opens Android's calendar permission prompt. */
+    private fun askForAccess(ctx: Context, name: String) {
+        val nm = ctx.getSystemService(NotificationManager::class.java)
+        if (!nm.areNotificationsEnabled()) return
+        if (nm.getNotificationChannel(CHANNEL) == null) {
+            nm.createNotificationChannel(
+                NotificationChannel(CHANNEL, "Calendar", NotificationManager.IMPORTANCE_DEFAULT).apply {
+                    description = "When Smart Calendar Sync on your PC needs access to your calendar"
+                }
+            )
+        }
+        val open = PendingIntent.getActivity(
+            ctx, 0, Intent(ctx, CalendarPermissionActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
+            PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT,
+        )
+        nm.notify(NOTICE_ID, NotificationCompat.Builder(ctx, CHANNEL)
+            .setSmallIcon(IconCompat.createWithResource(ctx, R.drawable.ic_calendar))
+            .setContentTitle("Allow calendar access")
+            .setContentText("$name wants to add events to your calendar")
+            .setStyle(NotificationCompat.BigTextStyle().bigText(
+                "Smart Calendar Sync on $name adds the plans you confirm there to a calendar on this phone, " +
+                    "such as Samsung Calendar. Tap to allow it."))
+            .setAutoCancel(true)
+            .setContentIntent(open)
+            .build())
+    }
+
+    fun cancelNotice(ctx: Context) = ctx.getSystemService(NotificationManager::class.java).cancel(NOTICE_ID)
+
+    // ------------------------------------------------------------- developer option
+
+    /**
+     * A made-up conversation for Smart Calendar Sync on the PCs, kept there as if it had arrived from
+     * this phone ("Name: text" per line, "Me:" is you; the PC parses it). [onResult]: handed over to a device.
+     */
+    fun sendTest(chat: String, group: Boolean, text: String, readNow: Boolean, onResult: (Boolean) -> Unit) =
+        SyncEngine.send(
+            JSONObject()
+                .put("t", "calTest")
+                .put("chat", chat)
+                .put("group", group)
+                .put("text", text)
+                .put("when", System.currentTimeMillis())
+                .put("process", readNow),
+            onResult,
+        )
+}
+
+/** Invisible: asks for calendar access (from the notification above), then goes away. */
+class CalendarPermissionActivity : ComponentActivity() {
+    private var askedAt = 0L
+
+    private val ask = registerForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) { result ->
+        // Refused before for good, Android doesn't even show the prompt (the answer is instant):
+        // open the app's settings so it can be allowed there.
+        if (result.values.any { !it } && SystemClock.elapsedRealtime() - askedAt < 500) {
+            runCatching {
+                startActivity(Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.fromParts("package", packageName, null))
+                    .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+            }
+        }
+        finish()
+    }
+
+    override fun onCreate(savedInstanceState: Bundle?) {
+        super.onCreate(savedInstanceState)
+        PhoneCalendar.cancelNotice(this)
+        if (savedInstanceState != null) return // the prompt is already up
+        if (PhoneCalendar.granted(this)) return finish()
+        askedAt = SystemClock.elapsedRealtime()
+        ask.launch(PhoneCalendar.PERMISSIONS)
+    }
+}

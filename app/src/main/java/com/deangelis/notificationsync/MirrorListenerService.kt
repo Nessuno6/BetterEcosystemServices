@@ -53,7 +53,7 @@ class MirrorListenerService : NotificationListenerService() {
         noteBridge(sbn)
         if (!shouldMirror(sbn)) return
         SyncPrefs.markSeen(this, sbn.packageName)
-        if (sbn.packageName !in SyncPrefs.allowed(this)) return
+        if (!SyncPrefs.forwards(this, sbn.packageName)) return
         followPlayer(sbn)
         forward(sbn)
     }
@@ -90,9 +90,9 @@ class MirrorListenerService : NotificationListenerService() {
                 if (sent[sbn.key] == hash) return@execute
                 sent[sbn.key] = hash
             }
-            // Routed to only the devices chosen for this app (all of them by default).
+            // Routed to only the devices chosen for this app (all of them by default; just the PCs for the rest).
             SyncEngine.sendForApp(sbn.packageName, msg)
-            val targets = SyncPrefs.targetsFor(this, sbn.packageName)
+            val targets = SyncEngine.routeFor(sbn.packageName)
             // Logged whether or not a device was reachable, with where it went (or "Not delivered").
             History.record(this, History.Direction.Sent, null, SyncEngine.recipientSummary(targets), msg)
         }
@@ -137,7 +137,7 @@ class MirrorListenerService : NotificationListenerService() {
 
     private fun refresh(key: String) {
         val sbn = runCatching { activeNotifications }.getOrNull()?.firstOrNull { it.key == key } ?: return
-        if (shouldMirror(sbn) && sbn.packageName in SyncPrefs.allowed(this)) forward(sbn)
+        if (shouldMirror(sbn) && SyncPrefs.forwards(this, sbn.packageName)) forward(sbn)
     }
 
     /** A button on the peer's mirrored player (play, pause, next, seek…). */
@@ -191,7 +191,7 @@ class MirrorListenerService : NotificationListenerService() {
                 return@postDelayed
             }
             synchronized(sent) { sent.remove(key) }
-            if (shouldMirror(sbn) && sbn.packageName in SyncPrefs.allowed(this)) forward(sbn)
+            if (shouldMirror(sbn) && SyncPrefs.forwards(this, sbn.packageName)) forward(sbn)
         }, 800)
     }
 
@@ -255,11 +255,12 @@ class MirrorListenerService : NotificationListenerService() {
             synchronized(sent) { sent.clear() }
             return emptyList()
         }
+        val allToPcs = SyncPrefs.allToPcs(this)
         val allowed = SyncPrefs.allowed(this)
         val active = runCatching { activeNotifications }.getOrNull() ?: return emptyList()
         active.forEach(::noteBridge)
         val items = active
-            .filter { shouldMirror(it) && it.packageName in allowed }
+            .filter { shouldMirror(it) && (allToPcs || it.packageName in allowed) }
             .onEach { followPlayer(it) }
             .mapNotNull { Mirror.encode(this, it, smartReplies(it.key)) }
         synchronized(sent) {

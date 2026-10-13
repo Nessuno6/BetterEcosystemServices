@@ -39,6 +39,7 @@ object SyncPrefs {
     private const val KEY_HISTORY = "keep_history"
     private const val KEY_SHARED_WITH = "shared_with"
     private const val KEY_APP_TARGETS = "app_targets"
+    private const val KEY_ALL_TO_PCS = "all_to_pcs"
     private const val KEY_TRUSTED_NETWORKS = "trusted_networks"
     private const val KEY_INTRO_SEEN = "intro_seen"
     private const val KEY_BRIDGE_APPS = "bridge_apps"
@@ -48,6 +49,8 @@ object SyncPrefs {
     private const val KEY_MIRROR_QUALITY = "mirror_quality"
     private const val KEY_MIRROR_AUDIO = "mirror_audio"
     private const val KEY_PAUSED = "connections_paused"
+    private const val KEY_CLIPBOARD = "clipboard_sync"
+    private const val KEY_STORAGE_SHARE = "storage_share"
 
     private fun prefs(c: Context): SharedPreferences =
         c.applicationContext.getSharedPreferences(FILE, Context.MODE_PRIVATE)
@@ -123,6 +126,17 @@ object SyncPrefs {
         if (allowed) set.add(pkg) else set.remove(pkg)
         prefs(c).edit().putStringSet(KEY_ALLOWED, set).apply()
     }
+
+    /**
+     * Every app's notifications also go to the PCs (the Windows app), new apps included, for Smart
+     * Calendar Sync and the daily summary there. The apps in [allowed] still go to every device.
+     */
+    fun allToPcs(c: Context): Boolean = prefs(c).getBoolean(KEY_ALL_TO_PCS, false)
+
+    fun setAllToPcs(c: Context, on: Boolean) = prefs(c).edit().putBoolean(KEY_ALL_TO_PCS, on).apply()
+
+    /** [pkg]'s notifications leave this device at all: chosen to sync, or every app to the PCs. */
+    fun forwards(c: Context, pkg: String): Boolean = pkg in allowed(c) || allToPcs(c)
 
     /**
      * Per-app routing: which devices an app's notifications are sent to. A package with no entry
@@ -284,6 +298,14 @@ object SyncPrefs {
     /** Every connection is cut (quick panel tile): no Wi-Fi, Wi-Fi Direct or internet links until turned back on. */
     fun paused(c: Context): Boolean = prefs(c).getBoolean(KEY_PAUSED, false)
     fun setPaused(c: Context, v: Boolean) = prefs(c).edit().putBoolean(KEY_PAUSED, v).commit()
+
+    /** Share the text clipboard between the paired devices (both ways). Off by default. */
+    fun clipboardSync(c: Context): Boolean = prefs(c).getBoolean(KEY_CLIPBOARD, false)
+    fun setClipboardSync(c: Context, v: Boolean) = prefs(c).edit().putBoolean(KEY_CLIPBOARD, v).apply()
+
+    /** Let paired devices browse this device's shared storage (Android/data and obb stay private). Off by default. */
+    fun storageShare(c: Context): Boolean = prefs(c).getBoolean(KEY_STORAGE_SHARE, false)
+    fun setStorageShare(c: Context, v: Boolean) = prefs(c).edit().putBoolean(KEY_STORAGE_SHARE, v).apply()
 
     fun showSystemApps(c: Context): Boolean = prefs(c).getBoolean(KEY_SHOW_SYSTEM, false)
     fun setShowSystemApps(c: Context, v: Boolean) = prefs(c).edit().putBoolean(KEY_SHOW_SYSTEM, v).apply()

@@ -426,6 +426,7 @@ fun OneUiTextField(
     keyboardOptions: KeyboardOptions = KeyboardOptions.Default,
     visualTransformation: VisualTransformation = VisualTransformation.None,
     trailing: (@Composable () -> Unit)? = null,
+    singleLine: Boolean = true,
 ) {
     val c = OneUi.colors
     Row(
@@ -442,7 +443,8 @@ fun OneUiTextField(
             BasicTextField(
                 value = value,
                 onValueChange = onValueChange,
-                singleLine = true,
+                singleLine = singleLine,
+                minLines = if (singleLine) 1 else 4,
                 textStyle = textStyle.copy(color = c.text),
                 cursorBrush = SolidColor(c.primary),
                 keyboardOptions = keyboardOptions,

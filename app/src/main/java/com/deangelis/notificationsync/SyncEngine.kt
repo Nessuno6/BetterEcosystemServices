@@ -202,6 +202,7 @@ object SyncEngine {
             scheduleDirectCheck()
             watchStreams()
             watchLocalReach()
+            ClipSync.start(app)
         } catch (e: Exception) {
             Log.e(TAG, "start failed", e)
             _status.update { it.copy(lastError = "Could not start: ${e.message}") }
@@ -228,6 +229,7 @@ object SyncEngine {
         directLinkJob?.cancel()
         directLinkJob = null
         WifiDirect.stop()
+        ClipSync.stop()
         runCatching { directServer?.close() }
         directServer = null
         CloudSync.stop()
@@ -399,7 +401,15 @@ object SyncEngine {
 
     /** Like [send], but only to the devices [pkg] is routed to (all of them when it has no restriction). */
     fun sendForApp(pkg: String, payload: JSONObject, onResult: ((Boolean) -> Unit)? = null) =
-        sender.execute { deliver(payload, only = null, restrictTo = SyncPrefs.targetsFor(app, pkg), onResult) }
+        sender.execute { deliver(payload, only = null, restrictTo = routeFor(pkg), onResult) }
+
+    /**
+     * The devices [pkg]'s notifications go to (null = all): its own routing when it's chosen to sync,
+     * otherwise only the PCs (it leaves this device just because every app goes to the PCs).
+     */
+    fun routeFor(pkg: String): Set<String>? =
+        if (pkg in SyncPrefs.allowed(app)) SyncPrefs.targetsFor(app, pkg)
+        else _peers.value.values.filter { it.pc }.map { it.id }.toSet()
 
     /** Sends a command about mirror [localKey] (dismiss, reply, media…) back to the device that posted the original. */
     fun sendBack(localKey: String, payload: JSONObject, onResult: ((Boolean) -> Unit)? = null) {
@@ -578,7 +588,7 @@ object SyncEngine {
 
     /** True if [pkg] is routed to device [id] (apps with no restriction go everywhere). */
     private fun routeIncludes(pkg: String, id: String): Boolean =
-        SyncPrefs.targetsFor(app, pkg)?.contains(id) ?: true
+        routeFor(pkg)?.contains(id) ?: true
 
     /** Every device we currently sync with, by id. */
     private fun syncTargets(): Set<String> =
@@ -838,6 +848,10 @@ object SyncEngine {
                 }
                 Mirror.replaceAll(app, senderId, items)
             }
+            "clip" -> ClipSync.onRemoteClip(msg.optString("text"))
+            "fileReq", "fileOffer", "fileDeny", "fileEnd" -> FileShare.onMessage(app, senderId, name, msg)
+            // Smart Calendar Sync on a PC: its calendars here, an event to add, change or remove.
+            "calList", "calPut", "calDel" -> PhoneCalendar.onMessage(app, senderId, name, msg)
             "dismiss" -> MirrorListenerService.instance?.dismissOriginal(msg.optString("key"))
             "test" -> Mirror.postTest(app, name)
             "reply" -> onReply(senderId, msg)
@@ -1063,6 +1077,8 @@ object SyncEngine {
 
     /** The user wants to mirror or cast with [peer], which isn't on this Wi-Fi: link over Wi-Fi Direct now. */
     fun linkForStreaming(peer: String) {
+        // The Windows app has no Wi-Fi Direct: its screen sharing always goes over the Wi-Fi.
+        if (isPc(peer)) return
         directAsked = holdDirect(peer)
         scheduleDirectCheck(0)
     }
@@ -1118,7 +1134,10 @@ object SyncEngine {
     }
 
     /** Devices this one is mirroring or casting with (or about to): each gets a Wi-Fi Direct link meanwhile. */
-    private fun streamPeers(): Set<String> = sessionPeers() + listOfNotNull(directAsked.activePeer())
+    private fun streamPeers(): Set<String> = (sessionPeers() + listOfNotNull(directAsked.activePeer())).filterNot(::isPc).toSet()
+
+    /** The Windows app, which streams over the Wi-Fi only. */
+    fun isPc(id: String) = _peers.value[id]?.pc == true
 
     /** Devices with a mirroring or casting session actually running (or waiting to) with this one. */
     private fun sessionPeers(): Set<String> = listOfNotNull(

@@ -74,6 +74,12 @@ enum class Service(
             "extend or duplicate your desktop onto it. Needs root or Shizuku.",
         available = true,
     ),
+    Files(
+        "files", "Storage", R.drawable.ic_devices,
+        "Browse another of your devices' files and move them either way, over your local Wi-Fi. You see " +
+            "internal storage; app-private folders (Android/data and Android/obb) stay private.",
+        available = true,
+    ),
 }
 
 @Composable
@@ -216,6 +222,12 @@ internal fun HomeScreen(tick: Int, onOpen: (Service) -> Unit, onOpenGeneral: () 
                             !rooted -> "Needs root or Shizuku (Settings → General)" to c.textSecondary
                             else -> "Ready" to c.primary
                         }
+                        Service.Files -> when {
+                            !paired -> "Not paired" to c.textSecondary
+                            SyncPrefs.storageShare(ctx) && !FileServer.available() -> "Sharing on · needs All files access" to c.warning
+                            SyncPrefs.storageShare(ctx) -> "Browse files · this device is shared" to c.primary
+                            else -> "Browse files between your devices" to c.primary
+                        }
                     }
                     OneUiRow(
                         title = s.title,
@@ -293,6 +305,7 @@ internal fun SettingsHomeScreen(onOpenGeneral: () -> Unit, onOpen: (Service) -> 
                             Service.Notifications -> "Replies, media controls, sharing"
                             Service.Sharing -> "Picture quality, sound, remote control"
                             Service.SecondScreen -> "Resolution, scaling, picture"
+                            Service.Files -> "Share this device, browse others"
                         },
                         enabled = s.available,
                         leading = { ServiceIcon(s.icon, enabled = s.available) },
@@ -495,6 +508,7 @@ private fun RootRow(useRoot: Boolean, onChange: (Boolean) -> Unit) {
             if (useRoot) {
                 onChange(false)
                 SyncPrefs.setUseRoot(ctx, false)
+                ClipSync.privilegedChanged(ctx)
             } else {
                 checking = true
                 refused = false
@@ -504,6 +518,7 @@ private fun RootRow(useRoot: Boolean, onChange: (Boolean) -> Unit) {
                     refused = !ok
                     onChange(ok)
                     SyncPrefs.setUseRoot(ctx, ok)
+                    ClipSync.privilegedChanged(ctx)
                 }
             }
         },
@@ -559,6 +574,7 @@ private fun ShizukuRow(useRoot: Boolean) {
                 if (useShizuku) {
                     useShizuku = false
                     SyncPrefs.setUseShizuku(ctx, false)
+                    ClipSync.privilegedChanged(ctx)
                 } else {
                     shizukuAsking = true
                     scope.launch {
@@ -571,6 +587,7 @@ private fun ShizukuRow(useRoot: Boolean) {
                         }
                         useShizuku = ok == true
                         SyncPrefs.setUseShizuku(ctx, ok == true)
+                        ClipSync.privilegedChanged(ctx)
                     }
                 }
             },
