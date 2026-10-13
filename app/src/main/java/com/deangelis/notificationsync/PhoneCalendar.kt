@@ -187,6 +187,64 @@ object PhoneCalendar {
 
     fun cancelNotice(ctx: Context) = ctx.getSystemService(NotificationManager::class.java).cancel(NOTICE_ID)
 
+    // ------------------------------------------------------------- Smart Calendar Sync on the PC, from here
+
+    private const val SUMMARY_CHANNEL = "summary"
+    private const val SUMMARY_ID = 7102
+    private const val RUN_ID = 7103
+
+    /** Asks the PCs to read the new chats for plans now; the answer comes back as a notification. */
+    fun requestRun(onResult: (Boolean) -> Unit) = SyncEngine.sendToPcs(JSONObject().put("t", "calRunReq"), onResult)
+
+    /** Asks the PCs for the daily summary now; it comes back as a notification. */
+    fun requestDigest(onResult: (Boolean) -> Unit) = SyncEngine.sendToPcs(JSONObject().put("t", "calDigestReq"), onResult)
+
+    /** "calDigest" (the day's summary) or "calRunDone" (a calendar update asked from here) from PC [name]. */
+    fun onPcMessage(ctx: Context, name: String, msg: JSONObject) {
+        if (msg.optString("t") == "calDigest") Summaries.add(ctx, name, msg)
+        val nm = ctx.getSystemService(NotificationManager::class.java)
+        if (!nm.areNotificationsEnabled()) return
+        if (nm.getNotificationChannel(SUMMARY_CHANNEL) == null) {
+            nm.createNotificationChannel(
+                NotificationChannel(SUMMARY_CHANNEL, "Daily summary", NotificationManager.IMPORTANCE_DEFAULT).apply {
+                    description = "The day's summary and calendar updates from Smart Calendar Sync on your PC"
+                }
+            )
+        }
+        // A summary opens the list of summaries; a calendar update, the app.
+        val open = PendingIntent.getActivity(
+            ctx, 3, Intent(ctx, MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                .apply { if (msg.optString("t") == "calDigest") putExtra(MainActivity.EXTRA_PAGE, "summaries") },
+            PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT,
+        )
+        val b = NotificationCompat.Builder(ctx, SUMMARY_CHANNEL)
+            .setSmallIcon(IconCompat.createWithResource(ctx, R.drawable.ic_calendar))
+            .setSubText(name)
+            .setAutoCancel(true)
+            .setContentIntent(open)
+        if (msg.optString("t") == "calDigest") {
+            val lines = msg.optJSONArray("lines")?.let { a -> (0 until a.length()).map { a.optString(it) } }.orEmpty()
+            val headline = msg.optString("headline")
+            val note = msg.optString("note").takeIf { !msg.isNull("note") && it.isNotBlank() }
+            val body = (listOf(headline) + lines.map { "• $it" } + listOfNotNull(note)).joinToString("\n")
+            nm.notify(SUMMARY_ID, b
+                .setContentTitle(msg.optString("title").ifEmpty { "Your day" })
+                .setContentText(headline)
+                .setStyle(NotificationCompat.BigTextStyle().bigText(body))
+                .build())
+        } else {
+            val error = msg.optString("error").takeIf { !msg.isNull("error") && it.isNotBlank() }
+            val toReview = msg.optInt("toReview")
+            val result = msg.optString("result").takeIf { !msg.isNull("result") && it.isNotBlank() } ?: "Done"
+            val text = error ?: if (toReview > 0) "$result · $toReview to review on the PC" else result
+            nm.notify(RUN_ID, b
+                .setContentTitle(if (error != null) "Calendar update had a problem" else "Calendar updated")
+                .setContentText(text)
+                .setStyle(NotificationCompat.BigTextStyle().bigText(text))
+                .build())
+        }
+    }
+
     // ------------------------------------------------------------- developer option
 
     /**

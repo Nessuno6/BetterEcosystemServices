@@ -136,6 +136,7 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import android.text.format.DateUtils
 import java.text.DateFormat
+import kotlinx.coroutines.flow.MutableStateFlow
 import java.util.Calendar
 import java.util.Date
 
@@ -143,8 +144,20 @@ class MainActivity : ComponentActivity() {
     /** Bumped on every resume so the UI re-reads permission state after visiting Settings. */
     private val resumeTick = mutableIntStateOf(0)
 
+    companion object {
+        /** A screen to open ("summaries"), from a notification. */
+        const val EXTRA_PAGE = "page"
+        val requestedPage = MutableStateFlow<String?>(null)
+    }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        intent.getStringExtra(EXTRA_PAGE)?.let { requestedPage.value = it }
+    }
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        if (savedInstanceState == null) intent.getStringExtra(EXTRA_PAGE)?.let { requestedPage.value = it }
         enableEdgeToEdge()
         val lockOn = SyncPrefs.appLock(this)
         if (!lockOn) AppLock.unlock()
@@ -256,6 +269,11 @@ private data class Move(val from: String, val to: String, val kind: MoveKind)
 private fun App(tick: Int) {
     val ctx = LocalContext.current
     var screen by rememberSaveable { mutableStateOf("home") }
+    // Opened from a notification for a particular screen.
+    val requested by MainActivity.requestedPage.collectAsState()
+    LaunchedEffect(requested) {
+        requested?.let { screen = it; MainActivity.requestedPage.value = null }
+    }
     // Developer options add their own tab to the pill while enabled.
     var devOptions by remember { mutableStateOf(SyncPrefs.devOptions(ctx)) }
     val tabs = remember(devOptions) { if (devOptions) Tabs + DeveloperTab else Tabs }
@@ -264,7 +282,7 @@ private fun App(tick: Int) {
     // Detail screens return to the tab (or screen) they were opened from.
     fun parentOf(s: String) = when (s) {
         "notifications", "sharing", "second_screen", "files" -> "home"
-        "apps", "persistent", "history" -> "notifications"
+        "apps", "persistent", "history", "summaries" -> "notifications"
         "set_general", "set_notifications", "set_sharing", "set_second_screen", "set_files" -> "settings"
         "devices", "networks" -> "set_general"
         "intro", "changelog" -> "about"
@@ -367,10 +385,12 @@ private fun App(tick: Int) {
                 onOpenPersistent = { navigate("persistent") },
                 onOpenHistory = { navigate("history") },
                 onOpenGeneral = { navigate("set_general") },
+                onOpenSummaries = { navigate("summaries") },
             )
             "apps" -> AppsScreen(onBack = ::back)
             "persistent" -> PersistentScreen(tick, onBack = ::back)
             "history" -> HistoryScreen(onBack = ::back)
+            "summaries" -> SummariesScreen(onBack = ::back)
             "sharing" -> ScreenSharingScreen(tick, onBack = ::back, onOpenSettings = { navigate("set_sharing") })
             "second_screen" -> SecondScreenScreen(tick, onBack = ::back, onOpenSettings = { navigate("set_second_screen") })
             "files" -> FilesScreen(tick, onBack = ::back, onOpenSettings = { navigate("set_files") })
@@ -1630,6 +1650,7 @@ private fun NotificationSyncScreen(
     onOpenPersistent: () -> Unit,
     onOpenHistory: () -> Unit,
     onOpenGeneral: () -> Unit,
+    onOpenSummaries: () -> Unit,
 ) {
     val ctx = LocalContext.current
     val c = OneUi.colors
@@ -1778,6 +1799,46 @@ private fun NotificationSyncScreen(
                 )
             }
         }
+
+        // Smart Calendar Sync runs on the PC; these ask it from here, and the answer comes back as a notification.
+        sectionHeader("Smart Calendar Sync")
+        item(key = "smartcal") {
+            fun asked(what: String): (Boolean) -> Unit = { sent ->
+                ContextCompat.getMainExecutor(ctx).execute {
+                    Toast.makeText(ctx, if (sent) "Asked your PC: $what" else "No PC connected", Toast.LENGTH_SHORT).show()
+                }
+            }
+            val summaries by Summaries.entries.collectAsState()
+            LaunchedEffect(Unit) { Summaries.load(ctx) }
+            OneUiGroup {
+                OneUiRow(
+                    title = "Past summaries",
+                    summary = when (summaries.size) {
+                        0 -> "The daily summaries from your PC, kept on this device"
+                        1 -> "1 summary"
+                        else -> "${summaries.size} summaries · latest ${DateUtils.getRelativeTimeSpanString(summaries[0].time)}"
+                    },
+                    leading = { Icon(painterResource(R.drawable.ic_history), null, tint = c.primary, modifier = Modifier.size(24.dp)) },
+                    onClick = onOpenSummaries,
+                    trailing = { Chevron() },
+                )
+                GroupDivider()
+                OneUiRow(
+                    title = "Daily summary now",
+                    summary = "Your PC sums up the day and sends it here",
+                    leading = { Icon(painterResource(R.drawable.ic_calendar), null, tint = c.primary, modifier = Modifier.size(24.dp)) },
+                    onClick = { PhoneCalendar.requestDigest(asked("the summary comes here in a moment")) },
+                )
+                GroupDivider()
+                OneUiRow(
+                    title = "Update calendar now",
+                    summary = "Your PC reads the new chats for plans now, instead of waiting for its next run",
+                    leading = { Icon(painterResource(R.drawable.ic_stat_sync), null, tint = c.primary, modifier = Modifier.size(24.dp)) },
+                    onClick = { PhoneCalendar.requestRun(asked("you'll get a notification when it's done")) },
+                )
+            }
+        }
+        footnote("New plans still need your check on the PC before they go in your calendar.", key = "smartcal-footer")
 
         footnote(
             "Replies, media controls and notification sharing are in Settings → Notification sync. " +
@@ -2494,6 +2555,115 @@ private fun DeviceRow(peer: PeerInfo, status: SyncEngine.Status, onOptions: () -
 }
 
 // ------------------------------------------------------------------ history screen
+
+/** The daily summaries received from Smart Calendar Sync on the PCs, newest first, searchable. */
+@Composable
+private fun SummariesScreen(onBack: () -> Unit) {
+    val ctx = LocalContext.current
+    val c = OneUi.colors
+    val entries by Summaries.entries.collectAsState()
+    var query by rememberSaveable { mutableStateOf("") }
+    var confirmClear by remember { mutableStateOf(false) }
+    LaunchedEffect(Unit) { Summaries.load(ctx) }
+    val shown = entries.filter { e ->
+        query.isBlank() || (listOf(e.headline) + e.lines).any { it.contains(query, ignoreCase = true) }
+    }
+
+    if (confirmClear) {
+        OneUiDialog(
+            title = "Clear summaries?",
+            confirmText = "Clear",
+            onDismiss = { confirmClear = false },
+            onConfirm = {
+                Summaries.clear(ctx)
+                confirmClear = false
+            },
+        ) {
+            Text(
+                "All ${entries.size} saved summaries will be deleted from this device. The PC keeps its own.",
+                style = MaterialTheme.typography.bodyMedium,
+                color = c.textSecondary,
+            )
+        }
+    }
+
+    OneUiScreen(
+        title = "Summaries",
+        navigationIcon = R.drawable.ic_back,
+        onNavigate = onBack,
+        subtitle = {
+            Text(
+                if (entries.isEmpty()) "Your PC's daily summaries appear here" else "${entries.size} saved on this device",
+                style = MaterialTheme.typography.bodyMedium,
+                color = c.textSecondary,
+            )
+        },
+    ) {
+        item(key = "search") { OneUiSearchField(query, { query = it }, "Search summaries") }
+        item(key = "now") {
+            OneUiGroup(Modifier.padding(top = 8.dp)) {
+                OneUiRow(
+                    title = "Daily summary now",
+                    titleColor = c.primary,
+                    onClick = {
+                        PhoneCalendar.requestDigest { sent ->
+                            ContextCompat.getMainExecutor(ctx).execute {
+                                Toast.makeText(ctx, if (sent) "Asked your PC: it shows up here in a moment" else "No PC connected", Toast.LENGTH_SHORT).show()
+                            }
+                        }
+                    },
+                    trailing = { Icon(painterResource(R.drawable.ic_send), null, tint = c.primary, modifier = Modifier.size(22.dp)) },
+                )
+            }
+        }
+        if (shown.isEmpty()) {
+            item(key = "empty") {
+                OneUiGroup(Modifier.padding(top = 8.dp)) {
+                    Column(
+                        Modifier.fillMaxWidth().padding(32.dp),
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        verticalArrangement = Arrangement.spacedBy(10.dp),
+                    ) {
+                        Icon(painterResource(R.drawable.ic_calendar), null, tint = c.textSecondary, modifier = Modifier.size(36.dp))
+                        Text(
+                            if (query.isNotBlank()) "Nothing matches “$query”"
+                            else "Every summary your PC sends (at 18:00, or when you ask) is kept here",
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = c.textSecondary,
+                            textAlign = TextAlign.Center,
+                        )
+                    }
+                }
+            }
+        }
+        shown.forEach { e ->
+            item(key = "s${e.time}") {
+                OneUiGroup(Modifier.padding(top = 8.dp)) {
+                    Column(Modifier.padding(horizontal = 24.dp, vertical = 18.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                        Text(
+                            DateFormat.getDateTimeInstance(DateFormat.FULL, DateFormat.SHORT).format(Date(e.time)) + " · " + e.device,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = c.textSecondary,
+                        )
+                        Text(e.headline, style = MaterialTheme.typography.titleMedium, color = c.text)
+                        e.lines.forEach { line -> Text("• $line", style = MaterialTheme.typography.bodyMedium, color = c.text) }
+                        if (e.note != null || !e.byAi) {
+                            Text(e.note ?: "Made without the AI", style = MaterialTheme.typography.bodySmall, color = c.textSecondary)
+                        }
+                    }
+                }
+            }
+        }
+        if (entries.isNotEmpty()) {
+            item(key = "clear") {
+                OneUiGroup(Modifier.padding(top = 16.dp)) {
+                    OneUiRow(title = "Clear summaries", titleColor = c.error, onClick = { confirmClear = true })
+                }
+            }
+        }
+        footnote("Kept only on this device: the newest 90.", key = "summaries-footer")
+    }
+}
 
 @Composable
 private fun HistoryScreen(onBack: () -> Unit) {

@@ -403,6 +403,13 @@ object SyncEngine {
     fun sendForApp(pkg: String, payload: JSONObject, onResult: ((Boolean) -> Unit)? = null) =
         sender.execute { deliver(payload, only = null, restrictTo = routeFor(pkg), onResult) }
 
+    /** Like [send], to the PCs (the Windows app) only; [onResult] false when none was reachable. */
+    fun sendToPcs(payload: JSONObject, onResult: ((Boolean) -> Unit)? = null) =
+        sender.execute {
+            val pcs = _peers.value.values.filter { it.pc }.map { it.id }.toSet()
+            if (pcs.isEmpty()) onResult?.invoke(false) else deliver(payload, only = null, restrictTo = pcs, onResult)
+        }
+
     /**
      * The devices [pkg]'s notifications go to (null = all): its own routing when it's chosen to sync,
      * otherwise only the PCs (it leaves this device just because every app goes to the PCs).
@@ -852,6 +859,8 @@ object SyncEngine {
             "fileReq", "fileOffer", "fileDeny", "fileEnd" -> FileShare.onMessage(app, senderId, name, msg)
             // Smart Calendar Sync on a PC: its calendars here, an event to add, change or remove.
             "calList", "calPut", "calDel" -> PhoneCalendar.onMessage(app, senderId, name, msg)
+            // Smart Calendar Sync on a PC: the daily summary, or how a calendar update asked from here went.
+            "calDigest", "calRunDone" -> PhoneCalendar.onPcMessage(app, name, msg)
             "dismiss" -> MirrorListenerService.instance?.dismissOriginal(msg.optString("key"))
             "test" -> Mirror.postTest(app, name)
             "reply" -> onReply(senderId, msg)
