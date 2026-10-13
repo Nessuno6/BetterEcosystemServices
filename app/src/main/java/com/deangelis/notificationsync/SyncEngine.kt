@@ -860,7 +860,7 @@ object SyncEngine {
             // Smart Calendar Sync on a PC: its calendars here, an event to add, change or remove.
             "calList", "calPut", "calDel" -> PhoneCalendar.onMessage(app, senderId, name, msg)
             // Smart Calendar Sync on a PC: the daily summary, or how a calendar update asked from here went.
-            "calDigest", "calRunDone" -> PhoneCalendar.onPcMessage(app, name, msg)
+            "calDigest", "calRunDone", "calReview" -> PhoneCalendar.onPcMessage(app, name, msg)
             "dismiss" -> MirrorListenerService.instance?.dismissOriginal(msg.optString("key"))
             "test" -> Mirror.postTest(app, name)
             "reply" -> onReply(senderId, msg)

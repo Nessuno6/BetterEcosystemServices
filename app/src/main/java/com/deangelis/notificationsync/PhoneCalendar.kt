@@ -21,6 +21,8 @@ import androidx.activity.ComponentActivity
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.core.app.NotificationCompat
 import androidx.core.graphics.drawable.IconCompat
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
 import org.json.JSONArray
 import org.json.JSONObject
 import java.util.TimeZone
@@ -199,8 +201,78 @@ object PhoneCalendar {
     /** Asks the PCs for the daily summary now; it comes back as a notification. */
     fun requestDigest(onResult: (Boolean) -> Unit) = SyncEngine.sendToPcs(JSONObject().put("t", "calDigestReq"), onResult)
 
-    /** "calDigest" (the day's summary) or "calRunDone" (a calendar update asked from here) from PC [name]. */
+    // ------------------------------------------------------------- reviewing the PC's proposals from here
+
+    /** A proposal waiting on the PC: [action] "CREATE", "UPDATE" (of an event in the calendar) or "CANCEL". */
+    data class Proposal(
+        val id: Long,
+        val action: String,
+        val title: String,
+        val whenText: String,
+        val was: String?,
+        val location: String?,
+        val description: String,
+        val source: String,
+        val snippet: String,
+        val error: String?,
+    )
+
+    data class Review(
+        val items: List<Proposal> = emptyList(),
+        val loading: Boolean = false,
+        /** Being confirmed or dismissed on the PC. */
+        val busy: Set<Long> = emptySet(),
+        val target: String? = null,
+        val error: String? = null,
+        val pc: String? = null,
+    )
+
+    private val _review = MutableStateFlow(Review())
+    val review: StateFlow<Review> = _review
+
+    /** Asks the PCs for the proposals; the list comes back as "calReview". */
+    fun requestReview() {
+        _review.value = _review.value.copy(loading = true, error = null)
+        SyncEngine.sendToPcs(JSONObject().put("t", "calReviewReq")) { sent ->
+            if (!sent) _review.value = _review.value.copy(loading = false, error = "No PC connected")
+        }
+    }
+
+    /** Confirm & sync ([ok]) or dismiss proposal [id] on the PC; it answers with the new list. */
+    fun decide(id: Long, ok: Boolean) {
+        _review.value = _review.value.copy(busy = _review.value.busy + id, error = null)
+        SyncEngine.sendToPcs(JSONObject().put("t", "calDecide").put("id", id).put("ok", ok)) { sent ->
+            if (!sent) _review.value = _review.value.copy(busy = _review.value.busy - id, error = "No PC connected")
+        }
+    }
+
+    private fun onReview(name: String, msg: JSONObject) {
+        val a = msg.optJSONArray("items") ?: JSONArray()
+        fun JSONObject.str(k: String) = optString(k).takeIf { !isNull(k) && it.isNotBlank() }
+        _review.value = Review(
+            items = (0 until a.length()).mapNotNull { a.optJSONObject(it) }.map { p ->
+                Proposal(
+                    id = p.optLong("id"),
+                    action = p.optString("action"),
+                    title = p.optString("title"),
+                    whenText = p.optString("when"),
+                    was = p.str("was"),
+                    location = p.str("location"),
+                    description = p.optString("description"),
+                    source = p.optString("source"),
+                    snippet = p.optString("snippet"),
+                    error = p.str("error"),
+                )
+            },
+            target = msg.str("target"),
+            error = msg.str("error"),
+            pc = name,
+        )
+    }
+
+    /** "calDigest" (the day's summary), "calRunDone" (a calendar update) or "calReview" (the proposals) from PC [name]. */
     fun onPcMessage(ctx: Context, name: String, msg: JSONObject) {
+        if (msg.optString("t") == "calReview") return onReview(name, msg)
         if (msg.optString("t") == "calDigest") Summaries.add(ctx, name, msg)
         val nm = ctx.getSystemService(NotificationManager::class.java)
         if (!nm.areNotificationsEnabled()) return
@@ -214,7 +286,12 @@ object PhoneCalendar {
         // A summary opens the list of summaries; a calendar update, the app.
         val open = PendingIntent.getActivity(
             ctx, 3, Intent(ctx, MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-                .apply { if (msg.optString("t") == "calDigest") putExtra(MainActivity.EXTRA_PAGE, "summaries") },
+                .apply {
+                    when {
+                        msg.optString("t") == "calDigest" -> putExtra(MainActivity.EXTRA_PAGE, "summaries")
+                        msg.optInt("toReview") > 0 -> putExtra(MainActivity.EXTRA_PAGE, "review")
+                    }
+                },
             PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT,
         )
         val b = NotificationCompat.Builder(ctx, SUMMARY_CHANNEL)
@@ -236,11 +313,17 @@ object PhoneCalendar {
             val error = msg.optString("error").takeIf { !msg.isNull("error") && it.isNotBlank() }
             val toReview = msg.optInt("toReview")
             val result = msg.optString("result").takeIf { !msg.isNull("result") && it.isNotBlank() } ?: "Done"
-            val text = error ?: if (toReview > 0) "$result · $toReview to review on the PC" else result
+            val added = msg.optJSONArray("added")?.let { a -> (0 until a.length()).map { a.optString(it) } }.orEmpty()
+            val text = error ?: if (toReview > 0) "$result · $toReview to review" else result
+            val big = (listOf(text) + added.map { "• $it" }).joinToString("\n")
             nm.notify(RUN_ID, b
-                .setContentTitle(if (error != null) "Calendar update had a problem" else "Calendar updated")
-                .setContentText(text)
-                .setStyle(NotificationCompat.BigTextStyle().bigText(text))
+                .setContentTitle(when {
+                    error != null -> "Calendar update had a problem"
+                    added.isNotEmpty() -> "Added to your calendar"
+                    else -> "Calendar updated"
+                })
+                .setContentText(if (added.size == 1) added[0] else text)
+                .setStyle(NotificationCompat.BigTextStyle().bigText(big))
                 .build())
         }
     }

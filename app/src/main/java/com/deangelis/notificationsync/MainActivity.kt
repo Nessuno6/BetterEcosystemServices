@@ -86,12 +86,14 @@ import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.text.font.FontStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardCapitalization
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextDecoration
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -282,7 +284,7 @@ private fun App(tick: Int) {
     // Detail screens return to the tab (or screen) they were opened from.
     fun parentOf(s: String) = when (s) {
         "notifications", "sharing", "second_screen", "files" -> "home"
-        "apps", "persistent", "history", "summaries" -> "notifications"
+        "apps", "persistent", "history", "summaries", "review" -> "notifications"
         "set_general", "set_notifications", "set_sharing", "set_second_screen", "set_files" -> "settings"
         "devices", "networks" -> "set_general"
         "intro", "changelog" -> "about"
@@ -386,11 +388,13 @@ private fun App(tick: Int) {
                 onOpenHistory = { navigate("history") },
                 onOpenGeneral = { navigate("set_general") },
                 onOpenSummaries = { navigate("summaries") },
+                onOpenReview = { navigate("review") },
             )
             "apps" -> AppsScreen(onBack = ::back)
             "persistent" -> PersistentScreen(tick, onBack = ::back)
             "history" -> HistoryScreen(onBack = ::back)
             "summaries" -> SummariesScreen(onBack = ::back)
+            "review" -> ReviewScreen(onBack = ::back)
             "sharing" -> ScreenSharingScreen(tick, onBack = ::back, onOpenSettings = { navigate("set_sharing") })
             "second_screen" -> SecondScreenScreen(tick, onBack = ::back, onOpenSettings = { navigate("set_second_screen") })
             "files" -> FilesScreen(tick, onBack = ::back, onOpenSettings = { navigate("set_files") })
@@ -1651,6 +1655,7 @@ private fun NotificationSyncScreen(
     onOpenHistory: () -> Unit,
     onOpenGeneral: () -> Unit,
     onOpenSummaries: () -> Unit,
+    onOpenReview: () -> Unit,
 ) {
     val ctx = LocalContext.current
     val c = OneUi.colors
@@ -1811,6 +1816,14 @@ private fun NotificationSyncScreen(
             val summaries by Summaries.entries.collectAsState()
             LaunchedEffect(Unit) { Summaries.load(ctx) }
             OneUiGroup {
+                OneUiRow(
+                    title = "To review",
+                    summary = "Confirm or dismiss the events your PC found in your chats",
+                    leading = { Icon(painterResource(R.drawable.ic_check), null, tint = c.primary, modifier = Modifier.size(24.dp)) },
+                    onClick = onOpenReview,
+                    trailing = { Chevron() },
+                )
+                GroupDivider()
                 OneUiRow(
                     title = "Past summaries",
                     summary = when (summaries.size) {
@@ -2555,6 +2568,106 @@ private fun DeviceRow(peer: PeerInfo, status: SyncEngine.Status, onOptions: () -
 }
 
 // ------------------------------------------------------------------ history screen
+
+/**
+ * The events Smart Calendar Sync on the PC proposes, to confirm or dismiss from here. The PC does the
+ * work (it holds the calendar connection); this asks for the list and sends the decisions.
+ */
+@Composable
+private fun ReviewScreen(onBack: () -> Unit) {
+    val c = OneUi.colors
+    val review by PhoneCalendar.review.collectAsState()
+    LaunchedEffect(Unit) { PhoneCalendar.requestReview() }
+
+    OneUiScreen(
+        title = "To review",
+        navigationIcon = R.drawable.ic_back,
+        onNavigate = onBack,
+        subtitle = {
+            Text(
+                when {
+                    review.loading -> "Asking your PC…"
+                    review.items.isEmpty() -> "Nothing waiting"
+                    review.target != null -> "${review.items.size} waiting · confirmed ones go to ${review.target}"
+                    else -> "${review.items.size} waiting"
+                },
+                style = MaterialTheme.typography.bodyMedium,
+                color = c.textSecondary,
+            )
+        },
+    ) {
+        review.error?.let { error ->
+            item(key = "error") {
+                OneUiGroup(Modifier.padding(top = 8.dp)) { OneUiRow(title = error, titleColor = c.error) }
+            }
+        }
+        if (!review.loading && review.items.isEmpty()) {
+            item(key = "empty") {
+                OneUiGroup(Modifier.padding(top = 8.dp)) {
+                    Column(
+                        Modifier.fillMaxWidth().padding(32.dp),
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        verticalArrangement = Arrangement.spacedBy(10.dp),
+                    ) {
+                        Icon(painterResource(R.drawable.ic_calendar), null, tint = c.textSecondary, modifier = Modifier.size(36.dp))
+                        Text(
+                            "Events your PC finds in your chats wait here for your OK",
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = c.textSecondary,
+                            textAlign = TextAlign.Center,
+                        )
+                    }
+                }
+            }
+        }
+        review.items.forEach { p ->
+            item(key = "p${p.id}") {
+                val busy = p.id in review.busy
+                val cancel = p.action == "CANCEL"
+                OneUiGroup(Modifier.padding(top = 8.dp)) {
+                    Column(Modifier.padding(horizontal = 24.dp, vertical = 18.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                        Text(p.source, style = MaterialTheme.typography.bodySmall, color = c.textSecondary)
+                        when (p.action) {
+                            "UPDATE" -> Text("Changes an event already in your calendar", style = MaterialTheme.typography.labelMedium, color = c.primary)
+                            "CANCEL" -> Text("Called off in the chat: remove it from your calendar?", style = MaterialTheme.typography.labelMedium, color = c.error)
+                        }
+                        Text(
+                            p.title,
+                            style = MaterialTheme.typography.titleMedium.copy(
+                                textDecoration = if (cancel) TextDecoration.LineThrough else TextDecoration.None,
+                            ),
+                            color = c.text,
+                        )
+                        Text(p.whenText, style = MaterialTheme.typography.bodyMedium, color = c.text)
+                        p.was?.let { Text("Was $it", style = MaterialTheme.typography.bodySmall, color = c.textSecondary) }
+                        p.location?.let { Text(it, style = MaterialTheme.typography.bodyMedium, color = c.text) }
+                        if (p.description.isNotBlank()) Text(p.description, style = MaterialTheme.typography.bodyMedium, color = c.textSecondary)
+                        if (p.snippet.isNotBlank()) {
+                            Text(p.snippet, style = MaterialTheme.typography.bodySmall.copy(fontStyle = FontStyle.Italic), color = c.textSecondary, maxLines = 4)
+                        }
+                        p.error?.let { Text(it, style = MaterialTheme.typography.bodySmall, color = c.error) }
+                        Row(Modifier.padding(top = 8.dp), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                            OneUiButton(
+                                if (busy) "Working…" else if (cancel) "Remove" else "Confirm",
+                                onClick = { PhoneCalendar.decide(p.id, ok = true) },
+                                enabled = !busy,
+                                modifier = Modifier.weight(1f),
+                            )
+                            OneUiButton(
+                                if (cancel) "Keep it" else "Dismiss",
+                                onClick = { PhoneCalendar.decide(p.id, ok = false) },
+                                filled = false,
+                                enabled = !busy,
+                                modifier = Modifier.weight(1f),
+                            )
+                        }
+                    }
+                }
+            }
+        }
+        footnote("Confirmed events are added by your PC, to the calendar chosen there. Edit a proposal on the PC.", key = "review-footer")
+    }
+}
 
 /** The daily summaries received from Smart Calendar Sync on the PCs, newest first, searchable. */
 @Composable
