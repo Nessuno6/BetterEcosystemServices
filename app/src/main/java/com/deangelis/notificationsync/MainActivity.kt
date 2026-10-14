@@ -1814,8 +1814,17 @@ private fun NotificationSyncScreen(
                 }
             }
             val summaries by Summaries.entries.collectAsState()
+            val waitingForPc by PcOutbox.waiting.collectAsState()
             LaunchedEffect(Unit) { Summaries.load(ctx) }
             OneUiGroup {
+                if (waitingForPc > 0) {
+                    OneUiRow(
+                        title = if (waitingForPc == 1) "1 notification waiting for your PC" else "$waitingForPc notifications waiting for your PC",
+                        summary = "Your PC was off or out of reach. They go to it as soon as it's back, for its calendar and summary.",
+                        leading = { Icon(painterResource(R.drawable.ic_pc), null, tint = c.warning, modifier = Modifier.size(24.dp)) },
+                    )
+                    GroupDivider()
+                }
                 OneUiRow(
                     title = "To review",
                     summary = "Confirm or dismiss the events your PC found in your chats",

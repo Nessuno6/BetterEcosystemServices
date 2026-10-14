@@ -91,7 +91,11 @@ class MirrorListenerService : NotificationListenerService() {
                 sent[sbn.key] = hash
             }
             // Routed to only the devices chosen for this app (all of them by default; just the PCs for the rest).
-            SyncEngine.sendForApp(sbn.packageName, msg)
+            // A PC it didn't reach (off, away) gets it later from the outbox, for its calendar and summary.
+            val pkg = sbn.packageName
+            SyncEngine.sendForAppTracked(pkg, msg) { reached ->
+                if (!msg.optBoolean("ongoing")) PcOutbox.missed(this, SyncEngine.pcsFor(pkg) - reached, msg)
+            }
             val targets = SyncEngine.routeFor(sbn.packageName)
             // Logged whether or not a device was reachable, with where it went (or "Not delivered").
             History.record(this, History.Direction.Sent, null, SyncEngine.recipientSummary(targets), msg)

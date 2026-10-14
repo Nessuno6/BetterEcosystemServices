@@ -301,6 +301,7 @@ object SyncEngine {
 
     /** Removes [id] from the list. It comes back if it still has the pairing code and talks to us again. */
     fun forgetPeer(id: String) {
+        PcOutbox.forget(app, id)
         synchronized(peersLock) {
             val map = _peers.value - id
             _peers.value = map
@@ -445,8 +446,35 @@ object SyncEngine {
         return payload
     }
 
-    private fun deliver(payload: JSONObject, only: String?, restrictTo: Set<String>?, onResult: ((Boolean) -> Unit)?) {
-        val c = crypto ?: run { onResult?.invoke(false); return }
+    /**
+     * Like [sendForApp]; [onDelivered] (on the sender thread) gets the devices it reached, so the
+     * PCs it didn't can keep it for later ([PcOutbox]).
+     */
+    fun sendForAppTracked(pkg: String, payload: JSONObject, onDelivered: (Set<String>) -> Unit) =
+        sender.execute { deliver(payload, only = null, restrictTo = routeFor(pkg), onResult = null, onDelivered = onDelivered) }
+
+    /** The PCs [pkg]'s notifications go to (turned-off ones excepted). */
+    fun pcsFor(pkg: String): Set<String> {
+        val route = routeFor(pkg)
+        return _peers.value.values.filter { it.pc && it.active && (route == null || it.id in route) }.map { it.id }.toSet()
+    }
+
+    private fun deliver(
+        payload: JSONObject, only: String?, restrictTo: Set<String>?, onResult: ((Boolean) -> Unit)?,
+        onDelivered: ((Set<String>) -> Unit)? = null,
+    ) {
+        val reached = mutableSetOf<String>()
+        try {
+            deliverTo(payload, only, restrictTo, reached)
+        } finally {
+            onResult?.invoke(reached.isNotEmpty())
+            onDelivered?.invoke(reached)
+        }
+    }
+
+    /** Sends [payload] and fills [reached] with the devices it got to. */
+    private fun deliverTo(payload: JSONObject, only: String?, restrictTo: Set<String>?, reached: MutableSet<String>) {
+        val c = crypto ?: return
         stamp(payload, only)
         val control = payload.optString("t") in CONTROL
         val peers = _peers.value
@@ -457,26 +485,21 @@ object SyncEngine {
         // Per-app routing: only the devices this app is sent to.
         if (restrictTo != null) candidates = candidates.intersect(restrictTo)
         val targets = candidates.filter { control || peers[it]?.active != false }
-        if (targets.isEmpty()) {
-            onResult?.invoke(false)
-            return
-        }
+        if (targets.isEmpty()) return
         val frame = c.seal(payload.toString().toByteArray())
-        var delivered = false
         val viaRelay = mutableListOf<String>()
         val type = payload.optString("t")
         targets.forEach { id ->
             val link = links[id]
             // Wi-Fi first, then Wi-Fi Direct.
             val sent = link != null && (sendLan(id, link, frame, type) || sendDirect(id, link, frame, type))
-            if (sent) delivered = true else viaRelay += id
+            if (sent) reached += id else viaRelay += id
         }
         // Only devices that joined the relay room can get it there.
         val relayTargets = viaRelay.filter { it in members }
         if (relayTargets.isNotEmpty() && CloudSync.send(c.seal(forCloud(payload).toString().toByteArray()), relayTargets)) {
-            delivered = true
+            reached += relayTargets
         }
-        onResult?.invoke(delivered)
     }
 
     private fun write(host: InetAddress, port: Int, frame: ByteArray) {
@@ -814,8 +837,14 @@ object SyncEngine {
                 sendSnapshot(to = senderId)
                 sendApps(to = senderId)
                 flushPending(senderId)
+                // A PC back after being off: what it missed meanwhile.
+                if (_peers.value[senderId]?.pc == true) PcOutbox.flush(app, senderId)
             }
-            "apps" -> onPeerApps(senderId, msg)
+            "apps" -> {
+                onPeerApps(senderId, msg)
+                // Its "apps" is how we learn it's a PC (a first hello can come before it).
+                if (msg.optBoolean("pc")) PcOutbox.flush(app, senderId)
+            }
             "allow" -> onRemoteAllow(msg)
             "screenReq", "screenOffer" -> ScreenMirror.onMessage(app, senderId, name, msg)
             "screenDeny", "screenEnd" -> {
