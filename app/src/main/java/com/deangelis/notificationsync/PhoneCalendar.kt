@@ -12,6 +12,8 @@ import android.content.Intent
 import android.content.pm.PackageManager
 import android.net.Uri
 import android.os.Bundle
+import android.os.Handler
+import android.os.Looper
 import android.os.SystemClock
 import android.provider.CalendarContract.Calendars
 import android.provider.CalendarContract.Events
@@ -102,7 +104,7 @@ object PhoneCalendar {
         return out
     }
 
-    private fun accountLabel(name: String?, type: String?): String = when {
+    internal fun accountLabel(name: String?, type: String?): String = when {
         type == "com.osp.app.signin" -> "Samsung account"
         type == "com.google" -> "Google · ${name.orEmpty()}"
         type.equals("local", ignoreCase = true) -> "This phone only"
@@ -230,26 +232,48 @@ object PhoneCalendar {
     private val _review = MutableStateFlow(Review())
     val review: StateFlow<Review> = _review
 
+    /** A PC that doesn't answer (off, or an older version) mustn't leave the screen waiting for ever. */
+    private const val ANSWER_TIMEOUT_MS = 15_000L
+    private val main by lazy { Handler(Looper.getMainLooper()) }
+    @Volatile private var asked = 0L
+
+    private fun giveUpLater(ask: Long) = main.postDelayed({
+        val r = _review.value
+        if (asked == ask && (r.loading || r.busy.isNotEmpty())) {
+            _review.value = r.copy(loading = false, busy = emptySet(), error = "Your PC didn't answer. Check it's on and up to date.")
+        }
+    }, ANSWER_TIMEOUT_MS)
+
     /** Asks the PCs for the proposals; the list comes back as "calReview". */
     fun requestReview() {
+        val ask = ++asked
         _review.value = _review.value.copy(loading = true, error = null)
         SyncEngine.sendToPcs(JSONObject().put("t", "calReviewReq")) { sent ->
             if (!sent) _review.value = _review.value.copy(loading = false, error = "No PC connected")
         }
+        giveUpLater(ask)
     }
 
     /** Confirm & sync ([ok]) or dismiss proposal [id] on the PC; it answers with the new list. */
     fun decide(id: Long, ok: Boolean) {
+        val ask = ++asked
         _review.value = _review.value.copy(busy = _review.value.busy + id, error = null)
         SyncEngine.sendToPcs(JSONObject().put("t", "calDecide").put("id", id).put("ok", ok)) { sent ->
             if (!sent) _review.value = _review.value.copy(busy = _review.value.busy - id, error = "No PC connected")
         }
+        giveUpLater(ask)
     }
 
     private fun onReview(name: String, msg: JSONObject) {
+        asked++ // answered: no timeout for what was asked before
+        _review.value = parseReview(name, msg)
+    }
+
+    /** The PC's "calReview" answer as the screen shows it. */
+    internal fun parseReview(name: String, msg: JSONObject): Review {
         val a = msg.optJSONArray("items") ?: JSONArray()
         fun JSONObject.str(k: String) = optString(k).takeIf { !isNull(k) && it.isNotBlank() }
-        _review.value = Review(
+        return Review(
             items = (0 until a.length()).mapNotNull { a.optJSONObject(it) }.map { p ->
                 Proposal(
                     id = p.optLong("id"),
@@ -283,9 +307,11 @@ object PhoneCalendar {
                 }
             )
         }
-        // A summary opens the list of summaries; a calendar update, the app.
+        // A summary opens the list of summaries; a calendar update, the review (or the app). With the app
+        // already open, single-top + clear-top hand it the page to show instead of just bringing it forward.
         val open = PendingIntent.getActivity(
-            ctx, 3, Intent(ctx, MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            ctx, 3, Intent(ctx, MainActivity::class.java)
+                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP or Intent.FLAG_ACTIVITY_SINGLE_TOP)
                 .apply {
                     when {
                         msg.optString("t") == "calDigest" -> putExtra(MainActivity.EXTRA_PAGE, "summaries")

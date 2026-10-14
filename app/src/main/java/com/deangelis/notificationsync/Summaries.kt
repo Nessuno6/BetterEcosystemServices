@@ -73,18 +73,26 @@ object Summaries {
     /** A summary arrived from PC [device] ("calDigest"). */
     fun add(ctx: Context, device: String, msg: JSONObject) = worker.execute {
         ensureLoaded(ctx)
-        val entry = Entry(
-            time = System.currentTimeMillis(),
-            device = device,
-            title = msg.optString("title").ifEmpty { "Your day" },
-            headline = msg.optString("headline"),
-            lines = msg.optJSONArray("lines")?.let { a -> (0 until a.length()).map { a.optString(it) } }.orEmpty(),
-            note = msg.optString("note").takeIf { !msg.isNull("note") && it.isNotBlank() },
-            byAi = msg.optBoolean("byAi"),
-        )
+        val entry = entryOf(device, msg, System.currentTimeMillis())
+        if (isRepeat(_entries.value.firstOrNull(), entry)) return@execute
         _entries.value = (listOf(entry) + _entries.value).take(MAX_ENTRIES)
         save(ctx)
     }
+
+    internal fun entryOf(device: String, msg: JSONObject, time: Long) = Entry(
+        time = time,
+        device = device,
+        title = msg.optString("title").ifEmpty { "Your day" },
+        headline = msg.optString("headline"),
+        lines = msg.optJSONArray("lines")?.let { a -> (0 until a.length()).map { a.optString(it) } }.orEmpty(),
+        note = msg.optString("note").takeIf { !msg.isNull("note") && it.isNotBlank() },
+        byAi = msg.optBoolean("byAi"),
+    )
+
+    /** The same summary again a moment later (asked for while the scheduled one was going out): kept once. */
+    internal fun isRepeat(newest: Entry?, next: Entry): Boolean =
+        newest != null && next.time - newest.time < 5 * 60_000 &&
+            newest.device == next.device && newest.headline == next.headline && newest.lines == next.lines
 
     fun clear(ctx: Context) = worker.execute {
         _entries.value = emptyList()
