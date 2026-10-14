@@ -202,6 +202,7 @@ object SyncEngine {
             scheduleDirectCheck()
             watchStreams()
             watchLocalReach()
+            startLanProbe()
             ClipSync.start(app)
         } catch (e: Exception) {
             Log.e(TAG, "start failed", e)
@@ -217,6 +218,9 @@ object SyncEngine {
         networkCallback = null
         reconnects.values.forEach { it.cancel(false) }
         reconnects.clear()
+        lanProbe?.cancel(false)
+        lanProbe = null
+        lanReached.clear()
         stopWatchingLocalReach()
         stopDiscovery()
         registration?.let { runCatching { nsd?.unregisterService(it) } }
@@ -524,30 +528,80 @@ object SyncEngine {
 
     private fun sendLan(id: String, link: Link, frame: ByteArray, type: String): Boolean = link.host != null && try {
         write(link.host, link.port, frame)
+        lanReached[id] = System.currentTimeMillis()
         _status.update { it.copy(lastError = null) }
         true
     } catch (e: Exception) {
         Log.w(TAG, "send $type to $id failed", e)
-        // Forget the stale address so the next messages go straight to the relay; mDNS
-        // discovery sets it again as soon as the device shows up on this network.
+        lanLost(id, link.host, link.port, e.message)
+        false
+    }
+
+    /**
+     * [id] stopped answering at [host]. Forget the stale address so the next messages go straight to
+     * the relay (and, on a trusted Wi-Fi, so it counts as missing and internet sync comes on); mDNS
+     * discovery sets it again as soon as the device shows up on this network.
+     */
+    private fun lanLost(id: String, host: InetAddress, port: Int, why: String?) {
         val name = _peers.value[id]?.name ?: "your device"
+        var lost = false
         _status.update {
             val l = it.links[id]
-            if (l == null || l.host != link.host) it
+            lost = l != null && l.host == host
+            if (!lost) it
             else it.copy(
-                links = it.links + (id to l.copy(host = null)),
-                lastError = if (CloudSync.state.value.connected) null else "Can't reach $name: ${e.message}",
+                links = it.links + (id to l!!.copy(host = null)),
+                lastError = if (CloudSync.state.value.connected) null else "Can't reach $name: $why",
             )
         }
+        // Already at another address (it came back meanwhile): nothing was lost.
+        if (!lost) return
         // Lost the LAN route. The device usually comes back at the same address (a brief Wi-Fi stall),
         // which mDNS won't report again, so keep knocking there; also rescan in case it moved, and
         // fall back to Wi-Fi Direct if it's really gone and we're mirroring or casting with it.
-        scheduleReconnect(id, link.host, link.port)
+        scheduleReconnect(id, host, port)
         rediscoverSoon()
         // Most drops are a few seconds' Wi-Fi stall that the retries above ride out; only then try
         // Wi-Fi Direct, which splits the radio between two channels while it's up.
         scheduleDirectCheck(LAN_DROP_DIRECT_DELAY_MS)
-        false
+    }
+
+    /** A device on this network that's been quiet this long gets a knock at its address, to see it's still there. */
+    private const val LAN_PROBE_MS = 2 * 60_000L
+
+    /** Device id -> when it last took a message from us on this network or answered a knock. */
+    private val lanReached = java.util.concurrent.ConcurrentHashMap<String, Long>()
+    private var lanProbe: java.util.concurrent.ScheduledFuture<*>? = null
+
+    /**
+     * A device that leaves this network (a phone gone out on mobile data) doesn't say so, and its
+     * address would stay until a send to it failed. Until then it counts as reachable here, so on a
+     * trusted Wi-Fi internet sync stays off and what it sends us through the relay never arrives.
+     * Every [LAN_PROBE_MS], knock at the address of each device that's been quiet that long (a bare
+     * connect, nothing sent): no answer means it left. The timer only runs while the device is awake,
+     * so it never wakes it up.
+     */
+    private fun startLanProbe() {
+        lanProbe?.cancel(false)
+        lanProbe = timeouts.scheduleWithFixedDelay({ io.execute { probeLan() } }, LAN_PROBE_MS, LAN_PROBE_MS, TimeUnit.MILLISECONDS)
+    }
+
+    /** Knocks at the devices quiet for [LAN_PROBE_MS], or at every one with [all]. */
+    private fun probeLan(all: Boolean = false) {
+        if (!_status.value.running) return
+        val now = System.currentTimeMillis()
+        for ((id, link) in _status.value.links) {
+            val host = link.host ?: continue
+            if (_peers.value[id]?.active == false) continue
+            if (!all && now - maxOf(link.lanSeen, lanReached[id] ?: 0L) < LAN_PROBE_MS) continue
+            try {
+                Socket().use { it.connect(InetSocketAddress(host, link.port), 3000) }
+                lanReached[id] = System.currentTimeMillis()
+            } catch (e: Exception) {
+                Log.i(TAG, "$id no longer answers at ${host.hostAddress}: ${e.message}")
+                lanLost(id, host, link.port, e.message)
+            }
+        }
     }
 
     /** Devices that dropped off this network, being retried at their last address. */
@@ -1003,6 +1057,7 @@ object SyncEngine {
         synchronized(this@SyncEngine) { if (_status.value.running && discovery == null) ensureDiscovery() }
         refreshNetwork() // location access may have been granted in system settings meanwhile
         scheduleDirectCheck()
+        probeLan() // the ones that went quiet while this device slept
     }
 
     @Synchronized
@@ -1299,6 +1354,10 @@ object SyncEngine {
             override fun onAvailable(network: Network) {
                 if (first) { first = false; return }
                 io.execute { rediscover() }
+                // Another default network: when Wi-Fi went and mobile data took over, Android may report
+                // only this, not onLost, so the addresses we had on the Wi-Fi would stay. Knock at all
+                // of them now; the ones still answering (a device on our hotspot) stay.
+                io.execute { probeLan(all = true) }
                 scheduleDirectCheck()
             }
             override fun onCapabilitiesChanged(network: Network, caps: NetworkCapabilities) {
