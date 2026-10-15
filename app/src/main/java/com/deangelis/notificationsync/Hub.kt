@@ -62,6 +62,13 @@ enum class Service(
             "device is in your hand.",
         available = true,
     ),
+    Calendar(
+        "calendar", "Smart Calendar Sync", R.drawable.ic_calendar,
+        "Your PC reads your chats with an AI that runs on it, finds the plans you make and puts them in " +
+            "your calendar, and writes you a summary of each day. It runs in Better Ecosystem Services " +
+            "on your PC; this phone sends it your notifications.",
+        available = true,
+    ),
     Sharing(
         "sharing", "Screen sharing", R.drawable.ic_screen_mirroring,
         "Show your whole screen, or just one app, on another of your devices and use it there by touch. " +
@@ -160,7 +167,12 @@ internal fun HomeScreen(tick: Int, onOpen: (Service) -> Unit, onOpenGeneral: () 
     val receiver by MiracastReceiver.state.collectAsState()
     val castViewing by AppCast.viewing.collectAsState()
     val rooted = remember(tick) { Privileged.enabled(ctx) }
-    val paused = SyncEngine.status.collectAsState().value.paused
+    val status by SyncEngine.status.collectAsState()
+    val paused = status.paused
+    val peers by SyncEngine.peers.collectAsState()
+    val pcs = peers.values.filter { it.pc && it.active }
+    val pcOnline = pcs.firstOrNull { status.via(it.id) != SyncEngine.Via.Offline }
+    val waitingForPc by PcOutbox.waiting.collectAsState()
 
     OneUiScreen(
         title = "Better Ecosystem Services",
@@ -206,6 +218,13 @@ internal fun HomeScreen(tick: Int, onOpen: (Service) -> Unit, onOpenGeneral: () 
                             !paired -> "Not paired" to c.textSecondary
                             !sending -> "Receiving only · not sending this device's notifications" to c.textSecondary
                             else -> "On" to c.primary
+                        }
+                        Service.Calendar -> when {
+                            !paired -> "Not paired" to c.textSecondary
+                            pcs.isEmpty() -> "Runs on your PC · pair Better Ecosystem Services for Windows" to c.textSecondary
+                            waitingForPc > 0 -> "$waitingForPc ${if (waitingForPc == 1) "notification" else "notifications"} waiting for your PC" to c.warning
+                            pcOnline != null -> "On · with ${pcOnline.name}" to c.primary
+                            else -> "Your PC is off or out of reach" to c.textSecondary
                         }
                         Service.Sharing -> when {
                             mirrorSharing != null -> "Sharing this screen with ${mirrorSharing!!.peerName}" to c.success
@@ -303,6 +322,7 @@ internal fun SettingsHomeScreen(onOpenGeneral: () -> Unit, onOpen: (Service) -> 
                         title = s.title,
                         summary = when (s) {
                             Service.Notifications -> "Replies, media controls, sharing"
+                            Service.Calendar -> "What your PC gets, calendar access"
                             Service.Sharing -> "Picture quality, sound, remote control"
                             Service.SecondScreen -> "Resolution, scaling, picture"
                             Service.Files -> "Share this device, browse others"
@@ -354,9 +374,10 @@ internal fun AboutScreen(
                     )
                     Text("Better Ecosystem Services", style = MaterialTheme.typography.titleLarge, color = c.text)
                     Text(
-                        "Makes your devices work together: share notifications and screens between them, and " +
-                            "use one as a second screen for your PC. Everything is end-to-end encrypted with " +
-                            "your pairing code.",
+                        "Makes your devices work together: share notifications and screens between them, " +
+                            "use one as a second screen for your PC, and let your PC turn your chats into " +
+                            "calendar events and a daily summary. Everything between your devices is " +
+                            "end-to-end encrypted with your pairing code.",
                         style = MaterialTheme.typography.bodyMedium,
                         color = c.textSecondary,
                     )
@@ -420,9 +441,14 @@ internal fun AboutScreen(
 
 // ------------------------------------------------------------------ developer options
 
-/** The Developer tab: general options, then notification sync's. */
+/** The Developer tab: general options, then each service's that has any. */
 @Composable
-internal fun DeveloperHomeScreen(onOpenGeneral: () -> Unit, onOpenNotifications: () -> Unit, onDisable: () -> Unit) {
+internal fun DeveloperHomeScreen(
+    onOpenGeneral: () -> Unit,
+    onOpenNotifications: () -> Unit,
+    onOpenCalendar: () -> Unit,
+    onDisable: () -> Unit,
+) {
     val ctx = LocalContext.current
     val c = OneUi.colors
     OneUiScreen(title = "Developer options") {
@@ -445,6 +471,14 @@ internal fun DeveloperHomeScreen(onOpenGeneral: () -> Unit, onOpenNotifications:
                     summary = "Notification access",
                     leading = { ServiceIcon(Service.Notifications.icon) },
                     onClick = onOpenNotifications,
+                    trailing = { Chevron() },
+                )
+                GroupDivider(start = 80.dp)
+                OneUiRow(
+                    title = Service.Calendar.title,
+                    summary = "Test conversation",
+                    leading = { ServiceIcon(Service.Calendar.icon) },
+                    onClick = onOpenCalendar,
                     trailing = { Chevron() },
                 )
             }

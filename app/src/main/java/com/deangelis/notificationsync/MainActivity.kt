@@ -86,14 +86,12 @@ import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontFamily
-import androidx.compose.ui.text.font.FontStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardCapitalization
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.text.style.TextAlign
-import androidx.compose.ui.text.style.TextDecoration
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -283,12 +281,13 @@ private fun App(tick: Int) {
     val topLevel = isTab(screen)
     // Detail screens return to the tab (or screen) they were opened from.
     fun parentOf(s: String) = when (s) {
-        "notifications", "sharing", "second_screen", "files" -> "home"
-        "apps", "persistent", "history", "summaries", "review" -> "notifications"
-        "set_general", "set_notifications", "set_sharing", "set_second_screen", "set_files" -> "settings"
+        "notifications", "calendar", "sharing", "second_screen", "files" -> "home"
+        "apps", "persistent", "history" -> "notifications"
+        "summaries", "review" -> "calendar"
+        "set_general", "set_notifications", "set_calendar", "set_sharing", "set_second_screen", "set_files" -> "settings"
         "devices", "networks" -> "set_general"
         "intro", "changelog" -> "about"
-        "dev_general", "dev_notifications" -> "developer"
+        "dev_general", "dev_notifications", "dev_calendar" -> "developer"
         "notifaccess" -> "dev_notifications"
         "sharedfolder" -> "notifaccess"
         else -> "home"
@@ -387,12 +386,18 @@ private fun App(tick: Int) {
                 onOpenPersistent = { navigate("persistent") },
                 onOpenHistory = { navigate("history") },
                 onOpenGeneral = { navigate("set_general") },
-                onOpenSummaries = { navigate("summaries") },
-                onOpenReview = { navigate("review") },
             )
             "apps" -> AppsScreen(onBack = ::back)
             "persistent" -> PersistentScreen(tick, onBack = ::back)
             "history" -> HistoryScreen(onBack = ::back)
+            "calendar" -> SmartCalendarScreen(
+                tick,
+                onBack = ::back,
+                onOpenReview = { navigate("review") },
+                onOpenSummaries = { navigate("summaries") },
+                onOpenSettings = { navigate("set_calendar") },
+                onOpenGeneral = { navigate("set_general") },
+            )
             "summaries" -> SummariesScreen(onBack = ::back)
             "review" -> ReviewScreen(onBack = ::back)
             "sharing" -> ScreenSharingScreen(tick, onBack = ::back, onOpenSettings = { navigate("set_sharing") })
@@ -405,6 +410,7 @@ private fun App(tick: Int) {
                 onOpen = {
                     when (it) {
                         Service.Notifications -> navigate("set_notifications")
+                        Service.Calendar -> navigate("set_calendar")
                         Service.Sharing -> navigate("set_sharing")
                         Service.SecondScreen -> navigate("set_second_screen")
                         Service.Files -> navigate("set_files")
@@ -418,6 +424,7 @@ private fun App(tick: Int) {
                 onOpenNetworks = { navigate("networks") },
             )
             "set_notifications" -> NotificationSettingsScreen(tick, onBack = ::back)
+            "set_calendar" -> CalendarSettingsScreen(tick, onBack = ::back)
             "set_sharing" -> SharingSettingsScreen(tick, onBack = ::back)
             "set_second_screen" -> ReceiverSettingsScreen(onBack = ::back)
             "set_files" -> FilesSettingsScreen(tick, onBack = ::back)
@@ -438,10 +445,12 @@ private fun App(tick: Int) {
             "developer" -> DeveloperHomeScreen(
                 onOpenGeneral = { navigate("dev_general") },
                 onOpenNotifications = { navigate("dev_notifications") },
+                onOpenCalendar = { navigate("dev_calendar") },
                 onDisable = { navigate("about"); devOptions = false },
             )
             "dev_general" -> DevGeneralScreen(onBack = ::back)
             "dev_notifications" -> DevNotificationsScreen(onBack = ::back, onOpenNotifAccess = { navigate("notifaccess") })
+            "dev_calendar" -> DevCalendarScreen(onBack = ::back)
             "notifaccess" -> NotifAccessScreen(onBack = ::back, onOpenFolder = { navigate("sharedfolder") })
             "sharedfolder" -> SharedFolderScreen(onBack = ::back)
 
@@ -1248,61 +1257,6 @@ private fun DevNotificationsScreen(onBack: () -> Unit, onOpenNotifAccess: () -> 
                 "biometric authentication, and can stop it any time.",
             key = "notifaccess-footer",
         )
-
-        sectionHeader("Smart Calendar Sync")
-        item(key = "caltest") { CalendarTestCard() }
-        footnote(
-            "Try Smart Calendar Sync on your PC with a test conversation, as if it had come from this phone: one message " +
-                "per line, \"Name: text\", \"Me:\" is you. It shows as \"Test\" in the PC's audit log.",
-            key = "caltest-footer",
-        )
-    }
-}
-
-/** Developer option: a test conversation for Smart Calendar Sync on the PCs. */
-@Composable
-private fun CalendarTestCard() {
-    val ctx = LocalContext.current
-    val c = OneUi.colors
-    var chat by remember { mutableStateOf("Marco") }
-    var text by remember { mutableStateOf("") }
-    var group by remember { mutableStateOf(false) }
-    var readNow by remember { mutableStateOf(true) }
-    OneUiGroup {
-        Column(Modifier.padding(24.dp), verticalArrangement = Arrangement.spacedBy(14.dp)) {
-            Text("Test conversation", style = MaterialTheme.typography.bodyLarge, color = c.text)
-            OneUiTextField(value = chat, onValueChange = { chat = it }, placeholder = "Chat name")
-            OneUiTextField(
-                value = text,
-                onValueChange = { text = it },
-                placeholder = "Marco: Cena domani alle 20?\nMe: Perfetto, ci sono",
-                singleLine = false,
-            )
-        }
-        GroupDivider()
-        OneUiSwitchRow(title = "Group chat", checked = group, onCheckedChange = { group = it })
-        GroupDivider()
-        OneUiSwitchRow(
-            title = "Read it right away",
-            summary = "Process now on the PC, instead of waiting for the next run",
-            checked = readNow,
-            onCheckedChange = { readNow = it },
-        )
-        Column(Modifier.padding(start = 24.dp, end = 24.dp, bottom = 24.dp, top = 8.dp)) {
-            OneUiButton(
-                "Send to the PC",
-                onClick = {
-                    PhoneCalendar.sendTest(chat.trim().ifEmpty { "Test" }, group, text, readNow) { sent ->
-                        ContextCompat.getMainExecutor(ctx).execute {
-                            Toast.makeText(ctx, if (sent) "Sent: see Smart Calendar Sync on the PC" else "No PC connected", Toast.LENGTH_SHORT).show()
-                        }
-                    }
-                    if (text.isNotBlank()) text = ""
-                },
-                enabled = text.isNotBlank(),
-                modifier = Modifier.fillMaxWidth(),
-            )
-        }
     }
 }
 
@@ -1654,8 +1608,6 @@ private fun NotificationSyncScreen(
     onOpenPersistent: () -> Unit,
     onOpenHistory: () -> Unit,
     onOpenGeneral: () -> Unit,
-    onOpenSummaries: () -> Unit,
-    onOpenReview: () -> Unit,
 ) {
     val ctx = LocalContext.current
     val c = OneUi.colors
@@ -1738,19 +1690,6 @@ private fun NotificationSyncScreen(
                     },
                 )
                 GroupDivider()
-                var allToPcs by remember { mutableStateOf(SyncPrefs.allToPcs(ctx)) }
-                OneUiSwitchRow(
-                    title = "All notifications to your PCs",
-                    summary = "Every app, new ones too, goes to your PCs (for Smart Calendar Sync and the daily summary). " +
-                        "The apps above still go to all your devices.",
-                    checked = allToPcs,
-                    onCheckedChange = {
-                        allToPcs = it
-                        SyncPrefs.setAllToPcs(ctx, it)
-                        SyncEngine.resync()
-                    },
-                )
-                GroupDivider()
                 OneUiSwitchRow(
                     title = "Send notifications",
                     summary = "Share this device's notifications with your other device",
@@ -1804,63 +1743,6 @@ private fun NotificationSyncScreen(
                 )
             }
         }
-
-        // Smart Calendar Sync runs on the PC; these ask it from here, and the answer comes back as a notification.
-        sectionHeader("Smart Calendar Sync")
-        item(key = "smartcal") {
-            fun asked(what: String): (Boolean) -> Unit = { sent ->
-                ContextCompat.getMainExecutor(ctx).execute {
-                    Toast.makeText(ctx, if (sent) "Asked your PC: $what" else "No PC connected", Toast.LENGTH_SHORT).show()
-                }
-            }
-            val summaries by Summaries.entries.collectAsState()
-            val waitingForPc by PcOutbox.waiting.collectAsState()
-            LaunchedEffect(Unit) { Summaries.load(ctx) }
-            OneUiGroup {
-                if (waitingForPc > 0) {
-                    OneUiRow(
-                        title = if (waitingForPc == 1) "1 notification waiting for your PC" else "$waitingForPc notifications waiting for your PC",
-                        summary = "Your PC was off or out of reach. They go to it as soon as it's back, for its calendar and summary.",
-                        leading = { Icon(painterResource(R.drawable.ic_pc), null, tint = c.warning, modifier = Modifier.size(24.dp)) },
-                    )
-                    GroupDivider()
-                }
-                OneUiRow(
-                    title = "To review",
-                    summary = "Confirm or dismiss the events your PC found in your chats",
-                    leading = { Icon(painterResource(R.drawable.ic_check), null, tint = c.primary, modifier = Modifier.size(24.dp)) },
-                    onClick = onOpenReview,
-                    trailing = { Chevron() },
-                )
-                GroupDivider()
-                OneUiRow(
-                    title = "Past summaries",
-                    summary = when (summaries.size) {
-                        0 -> "The daily summaries from your PC, kept on this device"
-                        1 -> "1 summary"
-                        else -> "${summaries.size} summaries · latest ${DateUtils.getRelativeTimeSpanString(summaries[0].time)}"
-                    },
-                    leading = { Icon(painterResource(R.drawable.ic_history), null, tint = c.primary, modifier = Modifier.size(24.dp)) },
-                    onClick = onOpenSummaries,
-                    trailing = { Chevron() },
-                )
-                GroupDivider()
-                OneUiRow(
-                    title = "Daily summary now",
-                    summary = "Your PC sums up the day and sends it here",
-                    leading = { Icon(painterResource(R.drawable.ic_calendar), null, tint = c.primary, modifier = Modifier.size(24.dp)) },
-                    onClick = { PhoneCalendar.requestDigest(asked("the summary comes here in a moment")) },
-                )
-                GroupDivider()
-                OneUiRow(
-                    title = "Update calendar now",
-                    summary = "Your PC reads the new chats for plans now, instead of waiting for its next run",
-                    leading = { Icon(painterResource(R.drawable.ic_stat_sync), null, tint = c.primary, modifier = Modifier.size(24.dp)) },
-                    onClick = { PhoneCalendar.requestRun(asked("you'll get a notification when it's done")) },
-                )
-            }
-        }
-        footnote("New plans still need your check on the PC before they go in your calendar.", key = "smartcal-footer")
 
         footnote(
             "Replies, media controls and notification sharing are in Settings → Notification sync. " +
@@ -2577,215 +2459,6 @@ private fun DeviceRow(peer: PeerInfo, status: SyncEngine.Status, onOptions: () -
 }
 
 // ------------------------------------------------------------------ history screen
-
-/**
- * The events Smart Calendar Sync on the PC proposes, to confirm or dismiss from here. The PC does the
- * work (it holds the calendar connection); this asks for the list and sends the decisions.
- */
-@Composable
-private fun ReviewScreen(onBack: () -> Unit) {
-    val c = OneUi.colors
-    val review by PhoneCalendar.review.collectAsState()
-    LaunchedEffect(Unit) { PhoneCalendar.requestReview() }
-
-    OneUiScreen(
-        title = "To review",
-        navigationIcon = R.drawable.ic_back,
-        onNavigate = onBack,
-        subtitle = {
-            Text(
-                when {
-                    review.loading -> "Asking your PC…"
-                    review.items.isEmpty() -> "Nothing waiting"
-                    review.target != null -> "${review.items.size} waiting · confirmed ones go to ${review.target}"
-                    else -> "${review.items.size} waiting"
-                },
-                style = MaterialTheme.typography.bodyMedium,
-                color = c.textSecondary,
-            )
-        },
-    ) {
-        review.error?.let { error ->
-            item(key = "error") {
-                OneUiGroup(Modifier.padding(top = 8.dp)) { OneUiRow(title = error, titleColor = c.error) }
-            }
-        }
-        if (!review.loading && review.items.isEmpty()) {
-            item(key = "empty") {
-                OneUiGroup(Modifier.padding(top = 8.dp)) {
-                    Column(
-                        Modifier.fillMaxWidth().padding(32.dp),
-                        horizontalAlignment = Alignment.CenterHorizontally,
-                        verticalArrangement = Arrangement.spacedBy(10.dp),
-                    ) {
-                        Icon(painterResource(R.drawable.ic_calendar), null, tint = c.textSecondary, modifier = Modifier.size(36.dp))
-                        Text(
-                            "Events your PC finds in your chats wait here for your OK",
-                            style = MaterialTheme.typography.bodyMedium,
-                            color = c.textSecondary,
-                            textAlign = TextAlign.Center,
-                        )
-                    }
-                }
-            }
-        }
-        review.items.forEach { p ->
-            item(key = "p${p.id}") {
-                val busy = p.id in review.busy
-                val cancel = p.action == "CANCEL"
-                OneUiGroup(Modifier.padding(top = 8.dp)) {
-                    Column(Modifier.padding(horizontal = 24.dp, vertical = 18.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                        Text(p.source, style = MaterialTheme.typography.bodySmall, color = c.textSecondary)
-                        when (p.action) {
-                            "UPDATE" -> Text("Changes an event already in your calendar", style = MaterialTheme.typography.labelMedium, color = c.primary)
-                            "CANCEL" -> Text("Called off in the chat: remove it from your calendar?", style = MaterialTheme.typography.labelMedium, color = c.error)
-                        }
-                        Text(
-                            p.title,
-                            style = MaterialTheme.typography.titleMedium.copy(
-                                textDecoration = if (cancel) TextDecoration.LineThrough else TextDecoration.None,
-                            ),
-                            color = c.text,
-                        )
-                        Text(p.whenText, style = MaterialTheme.typography.bodyMedium, color = c.text)
-                        p.was?.let { Text("Was $it", style = MaterialTheme.typography.bodySmall, color = c.textSecondary) }
-                        p.location?.let { Text(it, style = MaterialTheme.typography.bodyMedium, color = c.text) }
-                        if (p.description.isNotBlank()) Text(p.description, style = MaterialTheme.typography.bodyMedium, color = c.textSecondary)
-                        if (p.snippet.isNotBlank()) {
-                            Text(p.snippet, style = MaterialTheme.typography.bodySmall.copy(fontStyle = FontStyle.Italic), color = c.textSecondary, maxLines = 4)
-                        }
-                        p.error?.let { Text(it, style = MaterialTheme.typography.bodySmall, color = c.error) }
-                        Row(Modifier.padding(top = 8.dp), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                            OneUiButton(
-                                if (busy) "Working…" else if (cancel) "Remove" else "Confirm",
-                                onClick = { PhoneCalendar.decide(p.id, ok = true) },
-                                enabled = !busy,
-                                modifier = Modifier.weight(1f),
-                            )
-                            OneUiButton(
-                                if (cancel) "Keep it" else "Dismiss",
-                                onClick = { PhoneCalendar.decide(p.id, ok = false) },
-                                filled = false,
-                                enabled = !busy,
-                                modifier = Modifier.weight(1f),
-                            )
-                        }
-                    }
-                }
-            }
-        }
-        footnote("Confirmed events are added by your PC, to the calendar chosen there. Edit a proposal on the PC.", key = "review-footer")
-    }
-}
-
-/** The daily summaries received from Smart Calendar Sync on the PCs, newest first, searchable. */
-@Composable
-private fun SummariesScreen(onBack: () -> Unit) {
-    val ctx = LocalContext.current
-    val c = OneUi.colors
-    val entries by Summaries.entries.collectAsState()
-    var query by rememberSaveable { mutableStateOf("") }
-    var confirmClear by remember { mutableStateOf(false) }
-    LaunchedEffect(Unit) { Summaries.load(ctx) }
-    val shown = entries.filter { e ->
-        query.isBlank() || (listOf(e.headline) + e.lines).any { it.contains(query, ignoreCase = true) }
-    }
-
-    if (confirmClear) {
-        OneUiDialog(
-            title = "Clear summaries?",
-            confirmText = "Clear",
-            onDismiss = { confirmClear = false },
-            onConfirm = {
-                Summaries.clear(ctx)
-                confirmClear = false
-            },
-        ) {
-            Text(
-                "All ${entries.size} saved summaries will be deleted from this device. The PC keeps its own.",
-                style = MaterialTheme.typography.bodyMedium,
-                color = c.textSecondary,
-            )
-        }
-    }
-
-    OneUiScreen(
-        title = "Summaries",
-        navigationIcon = R.drawable.ic_back,
-        onNavigate = onBack,
-        subtitle = {
-            Text(
-                if (entries.isEmpty()) "Your PC's daily summaries appear here" else "${entries.size} saved on this device",
-                style = MaterialTheme.typography.bodyMedium,
-                color = c.textSecondary,
-            )
-        },
-    ) {
-        item(key = "search") { OneUiSearchField(query, { query = it }, "Search summaries") }
-        item(key = "now") {
-            OneUiGroup(Modifier.padding(top = 8.dp)) {
-                OneUiRow(
-                    title = "Daily summary now",
-                    titleColor = c.primary,
-                    onClick = {
-                        PhoneCalendar.requestDigest { sent ->
-                            ContextCompat.getMainExecutor(ctx).execute {
-                                Toast.makeText(ctx, if (sent) "Asked your PC: it shows up here in a moment" else "No PC connected", Toast.LENGTH_SHORT).show()
-                            }
-                        }
-                    },
-                    trailing = { Icon(painterResource(R.drawable.ic_send), null, tint = c.primary, modifier = Modifier.size(22.dp)) },
-                )
-            }
-        }
-        if (shown.isEmpty()) {
-            item(key = "empty") {
-                OneUiGroup(Modifier.padding(top = 8.dp)) {
-                    Column(
-                        Modifier.fillMaxWidth().padding(32.dp),
-                        horizontalAlignment = Alignment.CenterHorizontally,
-                        verticalArrangement = Arrangement.spacedBy(10.dp),
-                    ) {
-                        Icon(painterResource(R.drawable.ic_calendar), null, tint = c.textSecondary, modifier = Modifier.size(36.dp))
-                        Text(
-                            if (query.isNotBlank()) "Nothing matches “$query”"
-                            else "Every summary your PC sends (at 18:00, or when you ask) is kept here",
-                            style = MaterialTheme.typography.bodyMedium,
-                            color = c.textSecondary,
-                            textAlign = TextAlign.Center,
-                        )
-                    }
-                }
-            }
-        }
-        shown.forEach { e ->
-            item(key = "s${e.time}") {
-                OneUiGroup(Modifier.padding(top = 8.dp)) {
-                    Column(Modifier.padding(horizontal = 24.dp, vertical = 18.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                        Text(
-                            DateFormat.getDateTimeInstance(DateFormat.FULL, DateFormat.SHORT).format(Date(e.time)) + " · " + e.device,
-                            style = MaterialTheme.typography.bodySmall,
-                            color = c.textSecondary,
-                        )
-                        Text(e.headline, style = MaterialTheme.typography.titleMedium, color = c.text)
-                        e.lines.forEach { line -> Text("• $line", style = MaterialTheme.typography.bodyMedium, color = c.text) }
-                        if (e.note != null || !e.byAi) {
-                            Text(e.note ?: "Made without the AI", style = MaterialTheme.typography.bodySmall, color = c.textSecondary)
-                        }
-                    }
-                }
-            }
-        }
-        if (entries.isNotEmpty()) {
-            item(key = "clear") {
-                OneUiGroup(Modifier.padding(top = 16.dp)) {
-                    OneUiRow(title = "Clear summaries", titleColor = c.error, onClick = { confirmClear = true })
-                }
-            }
-        }
-        footnote("Kept only on this device: the newest 90.", key = "summaries-footer")
-    }
-}
 
 @Composable
 private fun HistoryScreen(onBack: () -> Unit) {

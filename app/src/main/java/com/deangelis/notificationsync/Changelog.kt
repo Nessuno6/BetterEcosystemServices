@@ -6,6 +6,19 @@ object Changelog {
 
     val releases = listOf(
         Release(
+            "3.0",
+            listOf(
+                "Works with your PC: pair Better Ecosystem Services for Windows to get your notifications there",
+                "Smart Calendar Sync, a new service: your PC finds the plans in your chats and adds them to your calendar",
+                "Review the events your PC proposes, read its daily summaries and ask it for either right now",
+                "Your PC can add events to a calendar on this phone, such as Samsung Calendar",
+                "Notifications for a PC that's off wait on this phone and reach it when it's back",
+                "Storage: browse your devices' files and move them between them",
+                "Clipboard sync: copy on one device, paste on another (Settings → General)",
+                "Internet sync comes on by itself when one of your devices leaves your trusted Wi-Fi",
+            ),
+        ),
+        Release(
             "2.5",
             listOf(
                 "Screen mirroring and app casting are now one service: Screen sharing",
