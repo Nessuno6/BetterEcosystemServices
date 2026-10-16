@@ -38,6 +38,7 @@ import com.deangelis.notificationsync.ui.GroupDivider
 import com.deangelis.notificationsync.ui.OneUiGroup
 import com.deangelis.notificationsync.ui.OneUiRow
 import com.deangelis.notificationsync.ui.OneUiScreen
+import com.deangelis.notificationsync.ui.OneUiSearchLink
 import com.deangelis.notificationsync.ui.OneUiSwitch
 import com.deangelis.notificationsync.ui.StatusDot
 import com.deangelis.notificationsync.ui.footnote
@@ -154,7 +155,7 @@ internal fun LinkSubtitle(link: LinkStatus) {
 
 /** The Home tab: every service, with what it's doing right now. */
 @Composable
-internal fun HomeScreen(tick: Int, onOpen: (Service) -> Unit, onOpenGeneral: () -> Unit) {
+internal fun HomeScreen(tick: Int, onOpen: (Service) -> Unit, onOpenGeneral: () -> Unit, onOpenSearch: () -> Unit) {
     val ctx = LocalContext.current
     val c = OneUi.colors
     val link = rememberLinkStatus()
@@ -179,6 +180,7 @@ internal fun HomeScreen(tick: Int, onOpen: (Service) -> Unit, onOpenGeneral: () 
         logo = if (isSystemInDarkTheme()) R.drawable.logo_dark else R.drawable.logo_light,
         subtitle = { LinkSubtitle(link) },
     ) {
+        item(key = "search") { OneUiSearchLink("Search settings", onOpenSearch) }
         if (paused) {
             item(key = "paused") {
                 OneUiGroup(Modifier.padding(top = 8.dp)) {
@@ -300,13 +302,14 @@ internal fun UpcomingServiceScreen(service: Service, onBack: () -> Unit) {
 
 /** The Settings tab: general settings, then one page per service. */
 @Composable
-internal fun SettingsHomeScreen(onOpenGeneral: () -> Unit, onOpen: (Service) -> Unit) {
+internal fun SettingsHomeScreen(onOpenGeneral: () -> Unit, onOpen: (Service) -> Unit, onOpenSearch: () -> Unit) {
     OneUiScreen(title = "Settings") {
+        item(key = "search") { OneUiSearchLink("Search settings", onOpenSearch) }
         item(key = "general") {
             OneUiGroup(Modifier.padding(top = 8.dp)) {
                 OneUiRow(
                     title = "General",
-                    summary = "Pairing, devices, app lock, internet sync, root",
+                    summary = "Pairing, devices, app lock, internet sync, root, search",
                     leading = { ServiceIcon(R.drawable.ic_settings) },
                     onClick = onOpenGeneral,
                     trailing = { Chevron() },

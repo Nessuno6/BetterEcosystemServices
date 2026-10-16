@@ -19,6 +19,7 @@ object SyncPrefs {
     private const val KEY_ONGOING_KINDS = "ongoing_kinds"
     private const val KEY_VIDEO_SPLIT = "ongoing_video_split"
     private const val KEY_AI_REPLIES = "ai_replies"
+    private const val KEY_AI_SEARCH = "ai_search"
     private const val KEY_REMOTE_VOLUME = "remote_volume"
     private const val KEY_KEEP_ON_DISMISS = "keep_on_dismiss"
     private const val KEY_SHOW_SYSTEM = "show_system_apps"
@@ -109,6 +110,10 @@ object SyncPrefs {
     /** User switch for on-device AI reply suggestions. */
     fun aiReplies(c: Context): Boolean = prefs(c).getBoolean(KEY_AI_REPLIES, true)
     fun setAiReplies(c: Context, v: Boolean) = prefs(c).edit().putBoolean(KEY_AI_REPLIES, v).apply()
+
+    /** Settings search also asks Gemini Nano which setting a plain-language search means. */
+    fun aiSearch(c: Context): Boolean = prefs(c).getBoolean(KEY_AI_SEARCH, true)
+    fun setAiSearch(c: Context, v: Boolean) = prefs(c).edit().putBoolean(KEY_AI_SEARCH, v).apply()
 
     /** Volume keys here control the other device while one of its players is mirrored. */
     fun remoteVolume(c: Context): Boolean = prefs(c).getBoolean(KEY_REMOTE_VOLUME, true)

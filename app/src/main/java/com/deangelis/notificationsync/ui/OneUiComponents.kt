@@ -3,10 +3,13 @@ package com.deangelis.notificationsync.ui
 import android.view.HapticFeedbackConstants
 import androidx.annotation.DrawableRes
 import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.animateDpAsState
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.scrollBy
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
@@ -34,7 +37,9 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyItemScope
 import androidx.compose.foundation.lazy.LazyListScope
+import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -45,24 +50,39 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.compositionLocalOf
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.setValue
+import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.draw.shadow
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Shape
 import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.layout.boundsInRoot
+import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
@@ -73,6 +93,8 @@ import androidx.compose.ui.unit.max
 import androidx.compose.ui.unit.sp
 import com.deangelis.notificationsync.R
 import com.deangelis.notificationsync.ui.theme.OneUi
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.withTimeoutOrNull
 
 private val GroupRadius = 26.dp
 private val RowPaddingH = 24.dp
@@ -84,6 +106,118 @@ val BottomBarSpace = 88.dp
 
 /** Extra bottom padding for [OneUiScreen] while the bottom bar is showing. */
 val LocalBottomBarInset = compositionLocalOf { 0.dp }
+
+/**
+ * A row a search result points at: [item] is the key of the list item holding it, [rows] the titles
+ * the row can show. With no titles, or none of them on screen, the whole item is pointed out.
+ */
+class ScrollTarget(val item: String, val rows: List<String>)
+
+/** Set around a screen that a search result opened, so its [OneUiScreen] scrolls to the row and lights it up. */
+val LocalScrollTarget = compositionLocalOf<ScrollTarget?> { null }
+
+/** A search result being pointed out on its screen, and how brightly it glows right now. */
+private class Spotlight(val target: ScrollTarget) {
+    val glow = Animatable(0f)
+    /** Where the row was last laid out, in root coordinates, once it's on screen. */
+    var rowBounds: Rect? = null
+    /** Light up the whole item: there's no row to point at, or it isn't showing (it depends on a setting). */
+    var wholeItem by mutableStateOf(target.rows.isEmpty())
+}
+
+/** The screen's spotlight, for its rows; and the item's, for the group or control holding the target. */
+private val LocalSpotlight = compositionLocalOf<Spotlight?> { null }
+private val LocalItemSpotlight = compositionLocalOf<Spotlight?> { null }
+
+/** The keys of a screen's list items in order, and where the list starts, to find a search result in it. */
+private class ItemKeys {
+    var keys: List<Any?> = emptyList()
+    var listTop = 0f
+}
+
+/**
+ * Passes items through to the real list, noting each key in order: lazy lists can only scroll to an
+ * index, and the item a search result names may be anywhere, not yet composed.
+ */
+private class KeyedScope(private val inner: LazyListScope, private val spot: Spotlight?) : LazyListScope by inner {
+    val keys = ArrayList<Any?>()
+
+    override fun item(key: Any?, contentType: Any?, content: @Composable LazyItemScope.() -> Unit) {
+        keys += key
+        val lit = spot?.takeIf { it.target.item == key }
+        inner.item(key, contentType) {
+            CompositionLocalProvider(LocalItemSpotlight provides lit) { content() }
+        }
+    }
+
+    override fun items(
+        count: Int,
+        key: ((index: Int) -> Any)?,
+        contentType: (index: Int) -> Any?,
+        itemContent: @Composable LazyItemScope.(index: Int) -> Unit,
+    ) {
+        for (i in 0 until count) keys += key?.invoke(i)
+        inner.items(count, key, contentType, itemContent)
+    }
+}
+
+/**
+ * Brings [s]'s row into view, a third of the way down below the app bar ([aim] px from the top of
+ * the list), then makes it pulse twice and fade, as One UI's settings search does. [collapseRange]
+ * is how far the list scrolls before the big title is gone.
+ */
+private suspend fun reveal(s: Spotlight, state: LazyListState, items: ItemKeys, aim: Float, collapseRange: Float) {
+    // The screen may still be loading what it lists: give the item a moment to show up.
+    val index = withTimeoutOrNull(2_000) {
+        var i = items.keys.indexOf(s.target.item)
+        while (i < 0) {
+            withFrameNanos {}
+            i = items.keys.indexOf(s.target.item)
+        }
+        i
+    } ?: return
+    state.scrollToItem(index)
+    // A frame to compose the item, then up to two more for its rows to say where they are.
+    repeat(3) { if (s.rowBounds == null) withFrameNanos {} }
+    val row = s.rowBounds
+    if (row == null) s.wholeItem = true
+    val top = if (row != null) row.top - items.listTop
+    else state.layoutInfo.visibleItemsInfo.firstOrNull { it.key == s.target.item }?.offset?.toFloat()
+    if (top != null) state.scrollBy(top - aim)
+    // Don't leave the big title half faded: show it whole if the row still fits below it, else hide it.
+    val offset = state.firstVisibleItemScrollOffset.toFloat()
+    if (state.firstVisibleItemIndex == 0 && offset > 0f && offset < collapseRange) {
+        withFrameNanos {}
+        val bottom = s.rowBounds?.let { it.bottom - items.listTop }
+            ?: state.layoutInfo.visibleItemsInfo.firstOrNull { it.key == s.target.item }?.let { (it.offset + it.size).toFloat() }
+        if (bottom != null && bottom + offset < state.layoutInfo.viewportSize.height * 0.9f) state.scrollBy(-offset)
+        else state.scrollBy(collapseRange - offset)
+    }
+    delay(250) // let the screen finish sliding in
+    repeat(2) {
+        s.glow.animateTo(1f, tween(300))
+        s.glow.animateTo(0.3f, tween(350))
+    }
+    s.glow.animateTo(1f, tween(300))
+    delay(500)
+    s.glow.animateTo(0f, tween(900))
+}
+
+/** Tints a row (drawn behind it) while it's the search result being pointed out, and reports where it is. */
+private fun Modifier.spotlight(s: Spotlight?, title: String, color: Color): Modifier {
+    if (s == null || title !in s.target.rows) return this
+    return onGloballyPositioned { s.rowBounds = it.boundsInRoot() }
+        .drawBehind { if (!s.wholeItem) drawRect(color, alpha = 0.16f * s.glow.value) }
+}
+
+/** Tints a whole group or control (drawn over it) when its item is pointed out and no single row is. */
+private fun Modifier.itemGlow(s: Spotlight?, color: Color): Modifier {
+    if (s == null) return this
+    return drawWithContent {
+        drawContent()
+        if (s.wholeItem) drawRect(color, alpha = 0.16f * s.glow.value)
+    }
+}
 
 /**
  * One UI screen: a tall header with a big centred title that scrolls away, and a compact
@@ -103,6 +237,10 @@ fun OneUiScreen(
     val density = LocalDensity.current
     val statusTop = WindowInsets.statusBars.asPaddingValues().calculateTopPadding()
     val navBottom = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding()
+    // Opened from a search result: find its row, bring it into view and light it up.
+    val target = LocalScrollTarget.current
+    val spot = remember(target) { target?.let(::Spotlight) }
+    val items = remember { ItemKeys() }
 
     BoxWithConstraints(Modifier.fillMaxSize().background(c.background)) {
         // Landscape / short windows get a smaller expanded area, like One UI does.
@@ -120,41 +258,54 @@ fun OneUiScreen(
             }
         }
 
-        LazyColumn(
-            state = state,
-            // Shrink above the keyboard so focused fields (pairing code, password) stay visible.
-            modifier = Modifier.fillMaxSize().imePadding(),
-            contentPadding = PaddingValues(start = sidePadding, end = sidePadding, bottom = navBottom + 24.dp + LocalBottomBarInset.current),
-        ) {
-            item(key = "__header") {
-                Column(
-                    Modifier
-                        .fillMaxWidth()
-                        .height(headerHeight)
-                        .padding(top = statusTop + CompactBarHeight / 2, start = 24.dp, end = 24.dp)
-                        .alpha((1f - collapse * 1.6f).coerceIn(0f, 1f)),
-                    verticalArrangement = Arrangement.Center,
-                    horizontalAlignment = Alignment.CenterHorizontally,
-                ) {
-                    if (logo != null) {
-                        androidx.compose.foundation.Image(
-                            painterResource(logo), contentDescription = null, modifier = Modifier.size(72.dp),
+        if (spot != null) {
+            val aim = with(density) { max(statusTop + CompactBarHeight + 16.dp, maxHeight * 0.28f).toPx() }
+            val collapseRange = with(density) { (headerHeight - CompactBarHeight - statusTop).toPx() }
+            LaunchedEffect(spot) { reveal(spot, state, items, aim, collapseRange) }
+        }
+
+        CompositionLocalProvider(LocalSpotlight provides spot) {
+            LazyColumn(
+                state = state,
+                // Shrink above the keyboard so focused fields (pairing code, password) stay visible.
+                modifier = Modifier
+                    .fillMaxSize()
+                    .imePadding()
+                    .onGloballyPositioned { items.listTop = it.boundsInRoot().top },
+                contentPadding = PaddingValues(start = sidePadding, end = sidePadding, bottom = navBottom + 24.dp + LocalBottomBarInset.current),
+            ) {
+                val list = KeyedScope(this, spot)
+                list.item(key = "__header") {
+                    Column(
+                        Modifier
+                            .fillMaxWidth()
+                            .height(headerHeight)
+                            .padding(top = statusTop + CompactBarHeight / 2, start = 24.dp, end = 24.dp)
+                            .alpha((1f - collapse * 1.6f).coerceIn(0f, 1f)),
+                        verticalArrangement = Arrangement.Center,
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                    ) {
+                        if (logo != null) {
+                            androidx.compose.foundation.Image(
+                                painterResource(logo), contentDescription = null, modifier = Modifier.size(72.dp),
+                            )
+                            Spacer(Modifier.height(16.dp))
+                        }
+                        Text(
+                            title,
+                            style = MaterialTheme.typography.displaySmall,
+                            color = c.text,
+                            textAlign = TextAlign.Center,
                         )
-                        Spacer(Modifier.height(16.dp))
-                    }
-                    Text(
-                        title,
-                        style = MaterialTheme.typography.displaySmall,
-                        color = c.text,
-                        textAlign = TextAlign.Center,
-                    )
-                    if (subtitle != null) {
-                        Spacer(Modifier.height(10.dp))
-                        subtitle()
+                        if (subtitle != null) {
+                            Spacer(Modifier.height(10.dp))
+                            subtitle()
+                        }
                     }
                 }
+                list.content()
+                items.keys = list.keys
             }
-            content()
         }
 
         // Compact bar (always holds the navigation icon; title + background fade in on scroll).
@@ -217,7 +368,8 @@ fun OneUiGroup(modifier: Modifier = Modifier, content: @Composable ColumnScope.(
             .fillMaxWidth()
             .padding(top = 4.dp)
             .clip(RoundedCornerShape(GroupRadius))
-            .background(OneUi.colors.surface),
+            .background(OneUi.colors.surface)
+            .itemGlow(LocalItemSpotlight.current, OneUi.colors.primary),
         content = content,
     )
 }
@@ -266,6 +418,7 @@ fun OneUiRow(
         modifier
             .alpha(if (enabled) 1f else 0.4f)
             .fillMaxWidth()
+            .spotlight(LocalSpotlight.current, title, OneUi.colors.primary)
             .then(if (onClick != null) Modifier.clickable(enabled = enabled) { tick(); onClick() } else Modifier)
             .heightIn(min = 64.dp)
             .padding(horizontal = RowPaddingH, vertical = 14.dp),
@@ -378,12 +531,19 @@ fun OneUiIconButton(
     }
 }
 
-/** Rounded pill search box, as at the top of One UI lists. */
+/** Rounded pill search box, as at the top of One UI lists. The keyboard's search key just closes the keyboard. */
 @Composable
-fun OneUiSearchField(value: String, onValueChange: (String) -> Unit, placeholder: String) {
+fun OneUiSearchField(
+    value: String,
+    onValueChange: (String) -> Unit,
+    placeholder: String,
+    modifier: Modifier = Modifier,
+    focusRequester: FocusRequester? = null,
+) {
     val c = OneUi.colors
+    val keyboard = LocalSoftwareKeyboardController.current
     Row(
-        Modifier
+        modifier
             .fillMaxWidth()
             .padding(vertical = 4.dp)
             .clip(CircleShape)
@@ -404,13 +564,89 @@ fun OneUiSearchField(value: String, onValueChange: (String) -> Unit, placeholder
                 singleLine = true,
                 textStyle = MaterialTheme.typography.bodyLarge.copy(color = c.text),
                 cursorBrush = SolidColor(c.primary),
-                modifier = Modifier.fillMaxWidth(),
+                keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
+                keyboardActions = KeyboardActions(onSearch = { keyboard?.hide() }),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .then(if (focusRequester != null) Modifier.focusRequester(focusRequester) else Modifier),
             )
         }
         if (value.isNotEmpty()) {
             Icon(
                 painterResource(R.drawable.ic_close), "Clear", tint = c.textSecondary,
                 modifier = Modifier.size(22.dp).clip(CircleShape).clickable { onValueChange("") },
+            )
+        }
+    }
+}
+
+/** Looks like [OneUiSearchField] but opens a search page when tapped, as at the top of One UI's Settings. */
+@Composable
+fun OneUiSearchLink(placeholder: String, onClick: () -> Unit, modifier: Modifier = Modifier) {
+    val c = OneUi.colors
+    val tick = rememberTick()
+    Row(
+        modifier
+            .fillMaxWidth()
+            .padding(vertical = 4.dp)
+            .clip(CircleShape)
+            .background(c.surface)
+            .clickable { tick(); onClick() }
+            .padding(horizontal = 18.dp)
+            .height(52.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Icon(painterResource(R.drawable.ic_search), null, tint = c.textSecondary, modifier = Modifier.size(22.dp))
+        Spacer(Modifier.width(12.dp))
+        Text(placeholder, style = MaterialTheme.typography.bodyLarge, color = c.textSecondary)
+    }
+}
+
+/**
+ * A search page: a back arrow and the search field pinned at the top, the results scrolling below.
+ * Opens with the keyboard up, but not when coming back to the results; scrolling them puts it away.
+ */
+@Composable
+fun OneUiSearchScreen(
+    query: String,
+    onQueryChange: (String) -> Unit,
+    placeholder: String,
+    onBack: () -> Unit,
+    content: LazyListScope.() -> Unit,
+) {
+    val c = OneUi.colors
+    val focus = remember { FocusRequester() }
+    val keyboard = LocalSoftwareKeyboardController.current
+    val state = rememberLazyListState()
+    val navBottom = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding()
+    var opened by rememberSaveable { mutableStateOf(false) }
+    LaunchedEffect(Unit) {
+        if (!opened) {
+            opened = true
+            focus.requestFocus()
+        }
+    }
+    LaunchedEffect(state.isScrollInProgress) { if (state.isScrollInProgress) keyboard?.hide() }
+
+    BoxWithConstraints(Modifier.fillMaxSize().background(c.background)) {
+        val sidePadding = max(12.dp, (maxWidth - MaxContentWidth) / 2)
+        Column(Modifier.fillMaxSize()) {
+            Row(
+                Modifier
+                    .fillMaxWidth()
+                    .windowInsetsPadding(WindowInsets.statusBars)
+                    .padding(start = sidePadding - 4.dp, end = sidePadding, top = 8.dp, bottom = 4.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                OneUiIconButton(R.drawable.ic_back, "Back", onBack)
+                Spacer(Modifier.width(4.dp))
+                OneUiSearchField(query, onQueryChange, placeholder, Modifier.weight(1f), focusRequester = focus)
+            }
+            LazyColumn(
+                state = state,
+                modifier = Modifier.fillMaxSize().imePadding(),
+                contentPadding = PaddingValues(start = sidePadding, end = sidePadding, top = 4.dp, bottom = navBottom + 24.dp),
+                content = content,
             )
         }
     }
@@ -690,6 +926,7 @@ fun OneUiSegmented(options: List<String>, selected: Int, onSelect: (Int) -> Unit
             .padding(vertical = 4.dp)
             .clip(CircleShape)
             .background(c.surfaceVariant)
+            .itemGlow(LocalItemSpotlight.current, c.primary)
             .padding(4.dp),
     ) {
         options.forEachIndexed { i, label ->
@@ -720,7 +957,12 @@ fun OneUiProgressRow(title: String, value: String, fraction: Float, summary: Str
         f >= 0.7f -> c.warning
         else -> c.primary
     }
-    Column(Modifier.fillMaxWidth().padding(horizontal = RowPaddingH, vertical = 16.dp)) {
+    Column(
+        Modifier
+            .fillMaxWidth()
+            .spotlight(LocalSpotlight.current, title, c.primary)
+            .padding(horizontal = RowPaddingH, vertical = 16.dp)
+    ) {
         Row(verticalAlignment = Alignment.CenterVertically) {
             Text(title, style = MaterialTheme.typography.bodyLarge, color = c.text, modifier = Modifier.weight(1f))
             Text(value, style = MaterialTheme.typography.bodyMedium, color = c.textSecondary)

@@ -103,6 +103,7 @@ import androidx.lifecycle.LifecycleEventObserver
 import com.deangelis.notificationsync.ui.BottomBarSpace
 import com.deangelis.notificationsync.ui.GroupDivider
 import com.deangelis.notificationsync.ui.LocalBottomBarInset
+import com.deangelis.notificationsync.ui.LocalScrollTarget
 import com.deangelis.notificationsync.ui.OneUiBottomBar
 import com.deangelis.notificationsync.ui.OneUiNavRail
 import com.deangelis.notificationsync.ui.OneUiTab
@@ -120,6 +121,7 @@ import com.deangelis.notificationsync.ui.OneUiSwitch
 import com.deangelis.notificationsync.ui.OneUiSwitchRow
 import com.deangelis.notificationsync.ui.OneUiTextAction
 import com.deangelis.notificationsync.ui.OneUiTextField
+import com.deangelis.notificationsync.ui.ScrollTarget
 import com.deangelis.notificationsync.ui.StatusDot
 import com.deangelis.notificationsync.ui.footnote
 import com.deangelis.notificationsync.ui.groupShape
@@ -279,18 +281,17 @@ private fun App(tick: Int) {
     val tabs = remember(devOptions) { if (devOptions) Tabs + DeveloperTab else Tabs }
     fun isTab(s: String) = tabs.any { it.key == s }
     val topLevel = isTab(screen)
+    // Search goes back to the tab it was opened from. A screen opened from its results goes back to
+    // them, as in One UI's settings search, until you leave for a tab; [scrollTarget] is the row it
+    // was opened for, pointed out once.
+    var searchFrom by rememberSaveable { mutableStateOf("settings") }
+    var searchResult by rememberSaveable { mutableStateOf<String?>(null) }
+    var scrollTarget by remember { mutableStateOf<Pair<String, ScrollTarget>?>(null) }
     // Detail screens return to the tab (or screen) they were opened from.
     fun parentOf(s: String) = when (s) {
-        "notifications", "calendar", "sharing", "second_screen", "files" -> "home"
-        "apps", "persistent", "history" -> "notifications"
-        "summaries", "review" -> "calendar"
-        "set_general", "set_notifications", "set_calendar", "set_sharing", "set_second_screen", "set_files" -> "settings"
-        "devices", "networks" -> "set_general"
-        "intro", "changelog" -> "about"
-        "dev_general", "dev_notifications", "dev_calendar" -> "developer"
-        "notifaccess" -> "dev_notifications"
-        "sharedfolder" -> "notifaccess"
-        else -> "home"
+        "search" -> searchFrom
+        searchResult -> "search"
+        else -> parentRoute(s)
     }
     fun isAncestor(a: String, of: String): Boolean {
         var s = of
@@ -330,6 +331,7 @@ private fun App(tick: Int) {
             else -> MoveKind.Forward
         }
         if (kind == MoveKind.Forward) holder.removeState(to)
+        if (to == "search" && kind == MoveKind.Forward) searchFrom = from
         moveJob?.cancel()
         val m = Move(from, to, kind)
         edge = BackEventCompat.EDGE_LEFT
@@ -344,6 +346,18 @@ private fun App(tick: Int) {
         }
     }
     fun back() = navigate(parentOf(screen))
+
+    fun openResult(e: SearchEntry) {
+        searchResult = e.route.takeUnless { isTab(it) }
+        scrollTarget = e.item?.let { e.route to ScrollTarget(it, e.rows) }
+        navigate(e.route)
+    }
+
+    // However the screen changed (a tap, the back gesture), drop what only applied to the one before.
+    LaunchedEffect(screen) {
+        if (isTab(screen)) searchResult = null
+        if (scrollTarget?.first != screen) scrollTarget = null
+    }
 
     // The hidden folder re-locks the moment you leave it, however you leave (back, gesture, tab).
     LaunchedEffect(screen) { if (screen != "sharedfolder") Sharing.lockFolder() }
@@ -407,7 +421,9 @@ private fun App(tick: Int) {
             "files" -> FilesScreen(tick, onBack = ::back, onOpenSettings = { navigate("set_files") })
 
             // Settings
+            "search" -> SearchScreen(devOptions, onBack = ::back, onOpen = ::openResult)
             "settings" -> SettingsHomeScreen(
+                onOpenSearch = { navigate("search") },
                 onOpenGeneral = { navigate("set_general") },
                 onOpen = {
                     when (it) {
@@ -460,6 +476,7 @@ private fun App(tick: Int) {
                 tick,
                 onOpen = { navigate(it.key) },
                 onOpenGeneral = { navigate("set_general") },
+                onOpenSearch = { navigate("search") },
             )
         }
     }
@@ -482,7 +499,10 @@ private fun App(tick: Int) {
                             .fillMaxSize()
                             .graphicsLayer { placeLayer(m, s, moveProgress.value, gesture.value, edge) }
                     ) {
-                        CompositionLocalProvider(LocalBottomBarInset provides if (isTab(s) && !wide) BottomBarSpace else 0.dp) {
+                        CompositionLocalProvider(
+                            LocalBottomBarInset provides if (isTab(s) && !wide) BottomBarSpace else 0.dp,
+                            LocalScrollTarget provides scrollTarget?.takeIf { it.first == s }?.second,
+                        ) {
                             holder.SaveableStateProvider(s) { Screen(s) }
                         }
                         // The screen being returned to starts dimmed and brightens as it's uncovered.
@@ -771,6 +791,42 @@ private fun GeneralSettingsScreen(tick: Int, onBack: () -> Unit, onOpenDevices: 
                 "read the clipboard in the background with root or Shizuku; without them, it's shared while the " +
                 "app is open.",
             key = "clipboard-footer",
+        )
+
+        sectionHeader("Search")
+        item(key = "search") {
+            var aiSearch by remember { mutableStateOf(SyncPrefs.aiSearch(ctx)) }
+            val aiStatus by SmartReplies.status.collectAsState()
+            LaunchedEffect(tick) { SmartReplies.refreshStatus(ctx) }
+            val unsupported = aiStatus == FeatureStatus.UNAVAILABLE
+            OneUiGroup {
+                OneUiRow(
+                    title = "Understand plain language",
+                    summary = when (aiStatus) {
+                        null -> "Checking this device…"
+                        FeatureStatus.UNAVAILABLE -> "Not supported on this device"
+                        FeatureStatus.DOWNLOADING -> "Downloading Gemini Nano…"
+                        FeatureStatus.DOWNLOADABLE -> if (aiSearch) "Gemini Nano downloads the first time a search needs it"
+                        else "Needs a one-time Gemini Nano download"
+                        else -> "Gemini Nano works out which setting you mean, on this device"
+                    },
+                    enabled = !unsupported && aiStatus != null,
+                    leading = { Icon(painterResource(R.drawable.ic_sparkle), null, tint = c.primary, modifier = Modifier.size(24.dp)) },
+                    onClick = {
+                        aiSearch = !aiSearch
+                        SyncPrefs.setAiSearch(ctx, aiSearch)
+                        if (aiSearch && aiStatus == FeatureStatus.DOWNLOADABLE) SearchAi.ensureModel(ctx)
+                    },
+                    trailing = { OneUiSwitch(aiSearch && !unsupported) },
+                )
+            }
+        }
+        footnote(
+            "Search, at the top of Settings and Home, finds settings by name and by what they do, in English and " +
+                "Italian, on any device. With this on, Gemini Nano also reads questions like \"how do I stop sending " +
+                "notifications to my tablet\" and puts the setting that does it first. It runs on this device: what " +
+                "you type never leaves it.",
+            key = "search-footer",
         )
 
         privilegedSection()
