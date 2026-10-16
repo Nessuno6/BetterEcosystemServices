@@ -81,6 +81,34 @@ class SmartCalendarPhoneTest {
         assertTrue(PhoneCalendar.parseReview("PC", JSONObject().put("t", "calReview")).items.isEmpty())
     }
 
+    // ------------------------------------------------------------- asking the PC's AI
+
+    @Test
+    fun `the PC's answer is read with its sources`() {
+        val msg = JSONObject().put("t", "calAnswer").put("req", "a1").put("answer", "Sabato alle 20.").put("error", JSONObject.NULL)
+            .put("sources", JSONArray()
+                .put(JSONObject().put("label", "M12").put("title", "Marco · WhatsApp").put("detail", "Fri 20:00 Marco: cena?"))
+                .put(JSONObject().put("label", "E4").put("title", "Cena").put("detail", "Sat 20:00"))
+                .put(JSONObject().put("label", "D2026-10-15").put("title", "Summary").put("detail", "x")))
+        val e = PcAssistant.parseAnswer("I7-9700K", msg)
+        assertEquals("a1", e.req)
+        assertEquals("Sabato alle 20.", e.answer)
+        assertNull(e.error)
+        assertFalse(e.waiting)
+        assertEquals("I7-9700K", e.pc)
+        assertEquals(listOf(PcAssistant.Kind.Message, PcAssistant.Kind.Event, PcAssistant.Kind.Summary), e.sources.map { it.kind })
+        assertEquals("Marco · WhatsApp", e.sources[0].title)
+    }
+
+    @Test
+    fun `an answer that failed shows the PC's reason`() {
+        val e = PcAssistant.parseAnswer("PC", JSONObject().put("t", "calAnswer").put("req", "a2").put("answer", "").put("error", "Couldn't reach the AI"))
+        assertNull(e.answer)
+        assertEquals("Couldn't reach the AI", e.error)
+        assertTrue(e.sources.isEmpty())
+        assertFalse(e.waiting)
+    }
+
     // ------------------------------------------------------------- outbox for PCs that were off
 
     @Test

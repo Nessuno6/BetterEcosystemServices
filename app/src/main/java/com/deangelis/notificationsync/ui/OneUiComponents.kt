@@ -39,6 +39,7 @@ import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
+import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
@@ -427,6 +428,7 @@ fun OneUiTextField(
     visualTransformation: VisualTransformation = VisualTransformation.None,
     trailing: (@Composable () -> Unit)? = null,
     singleLine: Boolean = true,
+    keyboardActions: KeyboardActions = KeyboardActions.Default,
 ) {
     val c = OneUi.colors
     Row(
@@ -448,6 +450,7 @@ fun OneUiTextField(
                 textStyle = textStyle.copy(color = c.text),
                 cursorBrush = SolidColor(c.primary),
                 keyboardOptions = keyboardOptions,
+                keyboardActions = keyboardActions,
                 visualTransformation = visualTransformation,
                 modifier = Modifier.fillMaxWidth(),
             )

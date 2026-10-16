@@ -56,6 +56,7 @@ internal fun SmartCalendarScreen(
     onBack: () -> Unit,
     onOpenReview: () -> Unit,
     onOpenSummaries: () -> Unit,
+    onOpenAsk: () -> Unit,
     onOpenSettings: () -> Unit,
     onOpenGeneral: () -> Unit,
 ) {
@@ -150,6 +151,14 @@ internal fun SmartCalendarScreen(
                     )
                     GroupDivider()
                 }
+                OneUiRow(
+                    title = "Ask about your plans",
+                    summary = "Ask your PC's AI about your events, chats and summaries",
+                    leading = { Icon(painterResource(R.drawable.ic_sparkle), null, tint = c.primary, modifier = Modifier.size(24.dp)) },
+                    onClick = onOpenAsk,
+                    trailing = { Chevron() },
+                )
+                GroupDivider()
                 OneUiRow(
                     title = "To review",
                     summary = "Confirm or dismiss the events your PC found in your chats",

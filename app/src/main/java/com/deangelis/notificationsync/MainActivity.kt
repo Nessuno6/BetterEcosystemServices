@@ -395,11 +395,13 @@ private fun App(tick: Int) {
                 onBack = ::back,
                 onOpenReview = { navigate("review") },
                 onOpenSummaries = { navigate("summaries") },
+                onOpenAsk = { navigate("ask") },
                 onOpenSettings = { navigate("set_calendar") },
                 onOpenGeneral = { navigate("set_general") },
             )
             "summaries" -> SummariesScreen(onBack = ::back)
             "review" -> ReviewScreen(onBack = ::back)
+            "ask" -> AskScreen(onBack = ::back)
             "sharing" -> ScreenSharingScreen(tick, onBack = ::back, onOpenSettings = { navigate("set_sharing") })
             "second_screen" -> SecondScreenScreen(tick, onBack = ::back, onOpenSettings = { navigate("set_second_screen") })
             "files" -> FilesScreen(tick, onBack = ::back, onOpenSettings = { navigate("set_files") })
