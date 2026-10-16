@@ -85,6 +85,7 @@ class MirrorListenerService : NotificationListenerService() {
         if (throttled(sbn)) return
         worker.execute {
             val msg = Mirror.encode(this, sbn, smartReplies(sbn.key)) ?: return@execute
+            markForReadingOnly(msg, sbn.packageName, SyncPrefs.allowed(this))
             val hash = msg.toString().hashCode()
             synchronized(sent) {
                 if (sent[sbn.key] == hash) return@execute
@@ -253,7 +254,15 @@ class MirrorListenerService : NotificationListenerService() {
         return if (found) r.smartReplies else emptyList()
     }
 
-    /** Everything currently on screen that the peer should be showing. */
+    /**
+     * An app not chosen to sync only goes to the PCs because of "All notifications to your PCs", for
+     * Smart Calendar Sync and the summary: they keep it without showing it.
+     */
+    private fun markForReadingOnly(msg: org.json.JSONObject, pkg: String, allowed: Set<String>) {
+        if (pkg !in allowed) msg.put("show", false)
+    }
+
+    /** Everything currently on screen that the peer should be showing (or, for the PCs, reading). */
     fun snapshot(): List<JSONObject> {
         if (!SyncPrefs.syncEnabled(this)) {
             synchronized(sent) { sent.clear() }
@@ -266,7 +275,7 @@ class MirrorListenerService : NotificationListenerService() {
         val items = active
             .filter { shouldMirror(it) && (allToPcs || it.packageName in allowed) }
             .onEach { followPlayer(it) }
-            .mapNotNull { Mirror.encode(this, it, smartReplies(it.key)) }
+            .mapNotNull { sbn -> Mirror.encode(this, sbn, smartReplies(sbn.key))?.also { markForReadingOnly(it, sbn.packageName, allowed) } }
         synchronized(sent) {
             sent.clear()
             items.forEach { sent[it.getString("key")] = it.toString().hashCode() }

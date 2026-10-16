@@ -232,7 +232,7 @@ internal fun CalendarSettingsScreen(tick: Int, onBack: () -> Unit) {
                 OneUiSwitchRow(
                     title = "All notifications to your PCs",
                     summary = "Every app, new ones too, goes to your PCs to read for plans and the summary. " +
-                        "The apps you sync in Notification sync still go to all your devices.",
+                        "Only the apps you sync in Notification sync show up there as notifications.",
                     checked = allToPcs,
                     onCheckedChange = {
                         allToPcs = it
