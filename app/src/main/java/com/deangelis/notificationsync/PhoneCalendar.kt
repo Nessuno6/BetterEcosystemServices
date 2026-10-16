@@ -40,7 +40,8 @@ import java.util.concurrent.Executors
  * Every request carries a "req" the answer repeats:
  *  - "calList" → "calLists" with the calendars events can be added to;
  *  - "calPut" → "calDone" with "eventId": adds the event, or updates it if it's already here;
- *  - "calDel" → "calDone": removes it.
+ *  - "calDel" → "calDone": removes it;
+ *  - "calCheck" → "calDone" with "missing": which of "eventIds" aren't in the calendar any more.
  * Without calendar access the answer is ok=false, why="permission", and a notification asks for it.
  */
 object PhoneCalendar {
@@ -72,6 +73,11 @@ object PhoneCalendar {
                 "calDel" -> {
                     delete(ctx.contentResolver, msg.optLong("eventId"))
                     reply.put("ok", true)
+                }
+                "calCheck" -> {
+                    val ids = msg.optJSONArray("eventIds") ?: JSONArray()
+                    val asked = (0 until ids.length()).map { ids.optLong(it) }.filter { it > 0 }
+                    reply.put("ok", true).put("missing", JSONArray(missing(ctx.contentResolver, asked)))
                 }
             }
         } catch (e: Exception) {
@@ -143,6 +149,21 @@ object PhoneCalendar {
     private fun delete(cr: ContentResolver, id: Long) {
         // Already gone is fine.
         if (id > 0) cr.delete(ContentUris.withAppendedId(Events.CONTENT_URI, id), null, null)
+    }
+
+    /** Which of [ids] aren't in the calendar any more (deleted here, on another device, or in the cloud). */
+    private fun missing(cr: ContentResolver, ids: List<Long>): List<Long> {
+        if (ids.isEmpty()) return emptyList()
+        val present = HashSet<Long>()
+        // A few hundred at most; in chunks, under SQLite's limit on query arguments.
+        ids.distinct().chunked(200).forEach { chunk ->
+            cr.query(
+                Events.CONTENT_URI, arrayOf(Events._ID),
+                "${Events._ID} IN (${chunk.joinToString(",") { "?" }}) AND ${Events.DELETED} = 0",
+                chunk.map { it.toString() }.toTypedArray(), null,
+            )?.use { while (it.moveToNext()) present += it.getLong(0) }
+        }
+        return ids.distinct().filter { it !in present }
     }
 
     private fun calendarExists(cr: ContentResolver, id: Long) =
