@@ -949,6 +949,7 @@ object SyncEngine {
             "test" -> Mirror.postTest(app, name)
             "reply" -> onReply(senderId, msg)
             "media" -> MirrorListenerService.instance?.mediaCommand(msg.optString("key"), msg.optString("cmd"), msg.optLong("pos"))
+            "act" -> MirrorListenerService.instance?.pressAction(msg.optString("key"), msg.optInt("i", -1))
             "replied" -> if (!msg.optBoolean("ok")) {
                 Mirror.showReply(app, Mirror.localKey(senderId, msg.optString("key")), msg.optString("text"), failed = true)
             }

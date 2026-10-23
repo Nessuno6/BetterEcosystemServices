@@ -54,7 +54,7 @@ enum class OngoingKind(
                     e.getInt(Notification.EXTRA_PROGRESS_MAX) > 0 ||
                     e.getBoolean(Notification.EXTRA_PROGRESS_INDETERMINATE) -> Progress
                 n.category == Notification.CATEGORY_STOPWATCH || n.category == Notification.CATEGORY_ALARM ||
-                    e.getBoolean(Notification.EXTRA_SHOW_CHRONOMETER) -> Timers
+                    e.getBoolean(Notification.EXTRA_SHOW_CHRONOMETER) || NowBar.hasClock(n) -> Timers
                 else -> Other
             }
         }

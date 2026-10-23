@@ -151,6 +151,13 @@ class MirrorListenerService : NotificationListenerService() {
         MediaMirror.execute(this, sbn.notification, cmd, pos)
     }
 
+    /** A button pressed on the peer's mirror of a Now Bar item (Pause, Cancel…): press it here, on the original. */
+    fun pressAction(key: String, index: Int) {
+        val sbn = runCatching { activeNotifications }.getOrNull()?.firstOrNull { it.key == key } ?: return
+        val action = NowBar.action(sbn, index) ?: return
+        runCatching { action.actionIntent.send() }
+    }
+
     override fun onNotificationRemoved(sbn: StatusBarNotification, rankingMap: RankingMap, reason: Int) {
         if (sbn.packageName == packageName) {
             // The user swiped/tapped/cleared one of our mirrors: dismiss the original on the peer.

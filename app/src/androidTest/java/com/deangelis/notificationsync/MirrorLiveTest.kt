@@ -4,6 +4,7 @@ import android.app.Notification
 import android.app.NotificationManager
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
+import org.json.JSONArray
 import org.json.JSONObject
 import org.junit.After
 import org.junit.Assert.assertEquals
@@ -50,9 +51,31 @@ class MirrorLiveTest {
         assertTrue("promoted without being live", n.flags and Notification.FLAG_PROMOTED_ONGOING == 0)
     }
 
+    @Test
+    fun nowBarTimerBecomesALiveCountdownWithItsButtons() {
+        assertTrue("Live notifications permission missing", nm.canPostPromotedNotifications())
+        val end = System.currentTimeMillis() + 5 * 60_000
+        // What the phone sends for a Samsung Clock timer: the end as "when", a counting-down chronometer, its buttons.
+        val timer = JSONObject()
+            .put("key", "test-timer").put("pkg", "com.sec.android.app.clockpackage").put("app", "Clock")
+            .put("title", "Timer").put("text", "Pasta / 18:24").put("when", end)
+            .put("ongoing", true).put("kind", OngoingKind.Timers.name).put("live", true)
+            .put("chrono", JSONObject().put("down", true))
+            .put("nowbar", JSONObject().put("acts", JSONArray(listOf("Cancel", "Pause"))))
+        Mirror.post(ctx, timer, silent = true)
+        val n = posted("test-timer")
+        assertEquals(OngoingKind.Timers.channelId, n.channelId)
+        assertTrue("not promoted to a Live Update", n.flags and Notification.FLAG_PROMOTED_ONGOING != 0)
+        assertTrue(n.extras.getBoolean(Notification.EXTRA_SHOW_CHRONOMETER))
+        assertTrue(n.extras.getBoolean(Notification.EXTRA_CHRONOMETER_COUNT_DOWN))
+        assertEquals(end, n.`when`)
+        assertEquals(listOf("Cancel", "Pause"), n.actions.map { it.title.toString() })
+    }
+
     @After
     fun cleanUp() {
         Mirror.cancel(ctx, "test-live")
         Mirror.cancel(ctx, "test-plain")
+        Mirror.cancel(ctx, "test-timer")
     }
 }

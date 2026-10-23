@@ -30,6 +30,9 @@ object Mirror {
     private const val TEST_CHANNEL = "test"
     private const val NOTIFICATION_ID = 1
     private const val MAX_CHOICES = 5
+
+    /** Android shows at most three buttons under a notification. */
+    private const val MAX_ACTIONS = 3
     private const val ONGOING_GROUP = "mirror-ongoing"
 
     /** Last payload of each persistent mirror (they're never "kept" once the original stops). */
@@ -59,9 +62,16 @@ object Mirror {
     fun encode(ctx: Context, sbn: StatusBarNotification, smartReplies: List<CharSequence> = emptyList()): JSONObject? {
         val n = sbn.notification
         val e = n.extras
+        // Samsung's Now Bar items (Clock timers…) keep what they show in private extras, not in the usual fields.
+        val bar = NowBar.read(ctx, sbn)
+        val paused = bar?.clock?.takeIf { !it.running }
         val title = e.getCharSequence(Notification.EXTRA_TITLE)?.toString()
             ?: e.getCharSequence(Notification.EXTRA_TITLE_BIG)?.toString()
+            ?: bar?.title
         val text = e.getCharSequence(Notification.EXTRA_TEXT)?.toString()
+            .let { if (it.isNullOrBlank()) bar?.text ?: it else it }
+            // A paused one says so itself ("BEStest / Paused"); what's left is the part a clock would have shown.
+            .let { t -> if (paused?.shown == null) t else listOfNotNull(t?.takeIf(String::isNotBlank), paused.shown).joinToString(" · ") }
         if (title.isNullOrBlank() && text.isNullOrBlank()) return null
 
         val pkg = sbn.packageName
@@ -77,7 +87,8 @@ object Mirror {
             .put("text", text ?: "")
             .put("big", expandedText(n) ?: JSONObject.NULL)
             .put("sub", e.getCharSequence(Notification.EXTRA_SUB_TEXT)?.toString() ?: JSONObject.NULL)
-            .put("when", if (n.`when` != 0L) n.`when` else sbn.postTime)
+            // A Now Bar clock's own time: the end of a timer, the start of a stopwatch (the notification's is just its last post).
+            .put("when", bar?.clock?.takeIf { it.running }?.at ?: if (n.`when` != 0L) n.`when` else sbn.postTime)
             .put("color", n.color)
             .put("alertOnce", n.flags and Notification.FLAG_ONLY_ALERT_ONCE != 0)
             .put("small", n.smallIcon?.let { iconToBase64(ctx, it, 48) } ?: JSONObject.NULL)
@@ -87,14 +98,18 @@ object Mirror {
             .put("keep", pkg in SyncPrefs.keepOnDismiss(ctx))
             .put("kind", kind?.name ?: JSONObject.NULL)
             .put("media", (if (isPlayer) MediaMirror.encode(ctx, n) else null) ?: JSONObject.NULL)
-            .put("progress", progress(e) ?: JSONObject.NULL)
+            .put("progress", progress(e) ?: bar?.progress?.let { (value, max) ->
+                JSONObject().put("max", max).put("value", value).put("indeterminate", false)
+            } ?: JSONObject.NULL)
             // Android 16 Live Update: the system promoted it (status bar chip, top of the shade, lock screen).
-            .put("live", n.flags and Notification.FLAG_PROMOTED_ONGOING != 0)
-            .put("critical", n.shortCriticalText ?: JSONObject.NULL)
+            // A Samsung Now Bar item is the same idea in One UI's own words.
+            .put("live", n.flags and Notification.FLAG_PROMOTED_ONGOING != 0 || bar != null)
+            .put("critical", n.shortCriticalText ?: bar?.chip?.takeIf { bar.clock == null } ?: JSONObject.NULL)
             .put("pstyle", progressStyle(ctx, n) ?: JSONObject.NULL)
             .put("chrono", if (e.getBoolean(Notification.EXTRA_SHOW_CHRONOMETER)) {
                 JSONObject().put("down", e.getBoolean(Notification.EXTRA_CHRONOMETER_COUNT_DOWN))
-            } else JSONObject.NULL)
+            } else bar?.clock?.takeIf { it.running }?.let { JSONObject().put("down", it.down) } ?: JSONObject.NULL)
+            .put("nowbar", bar?.json ?: JSONObject.NULL)
             .put("reply", replyInfo(n, smartReplies) ?: JSONObject.NULL)
             .put("conv", conversation(n) ?: JSONObject.NULL)
     }
@@ -271,6 +286,7 @@ object Mirror {
         }
         m.optJSONObject("chrono")?.let { b.setUsesChronometer(true).setChronometerCountDown(it.optBoolean("down")) }
         m.optJSONObject("reply")?.let { addReplyActions(ctx, b, key, m, it) }
+        m.optJSONObject("nowbar")?.optJSONArray("acts")?.let { addNowBarActions(ctx, b, key, it, kind) }
 
         if (kind != null) ongoingPayloads[key] = m else ongoingPayloads.remove(key)
         var n = b.build()
@@ -389,6 +405,22 @@ object Mirror {
                     .setShowsUserInterface(true)
                     .build()
             )
+        }
+    }
+
+    /** A Now Bar item's buttons (Pause, Cancel…), each pressing the same one on the original (see [NowBar.press]). */
+    private fun addNowBarActions(ctx: Context, b: NotificationCompat.Builder, key: String, labels: JSONArray, kind: OngoingKind?) {
+        var added = 0
+        for (i in 0 until labels.length()) {
+            if (added == MAX_ACTIONS) break
+            val label = labels.optString(i).takeIf { it.isNotBlank() } ?: continue
+            added++
+            val press = PendingIntent.getBroadcast(
+                ctx, "$key#$i".hashCode(),
+                Intent(ctx, NowBarActionReceiver::class.java).putExtra(NowBar.EXTRA_KEY, key).putExtra(NowBar.EXTRA_INDEX, i),
+                PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT,
+            )
+            b.addAction(NotificationCompat.Action.Builder(IconCompat.createWithResource(ctx, kind?.icon ?: R.drawable.ic_stat_sync), label, press).build())
         }
     }
 

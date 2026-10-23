@@ -90,6 +90,10 @@
             android:exported="false" />
 
         <receiver
+            android:name=".NowBarActionReceiver"
+            android:exported="false" />
+
+        <receiver
             android:name=".StopSharingReceiver"
             android:exported="false" />
 
