@@ -13,8 +13,10 @@ import android.graphics.BitmapFactory
 import android.graphics.drawable.Drawable
 import android.graphics.drawable.Icon
 import android.os.Bundle
+import android.os.SystemClock
 import android.service.notification.StatusBarNotification
 import android.util.Base64
+import android.widget.RemoteViews
 import androidx.core.app.NotificationCompat
 import androidx.core.app.RemoteInput
 import androidx.core.graphics.drawable.IconCompat
@@ -109,7 +111,10 @@ object Mirror {
             .put("chrono", if (e.getBoolean(Notification.EXTRA_SHOW_CHRONOMETER)) {
                 JSONObject().put("down", e.getBoolean(Notification.EXTRA_CHRONOMETER_COUNT_DOWN))
             } else bar?.clock?.takeIf { it.running }?.let { JSONObject().put("down", it.down) } ?: JSONObject.NULL)
-            .put("nowbar", bar?.json ?: JSONObject.NULL)
+            // The chip shows the app's own icon; the large icon (often a photo or cover) is for the shade. When the
+            // app has none, the large icon sent above already is the app's icon.
+            .put("nowbar", bar?.json?.also { if (n.getLargeIcon() != null) it.put("icon", appIconBase64(ctx, pkg) ?: JSONObject.NULL) }
+                ?: JSONObject.NULL)
             .put("reply", replyInfo(n, smartReplies) ?: JSONObject.NULL)
             .put("conv", conversation(n) ?: JSONObject.NULL)
     }
@@ -286,7 +291,35 @@ object Mirror {
         }
         m.optJSONObject("chrono")?.let { b.setUsesChronometer(true).setChronometerCountDown(it.optBoolean("down")) }
         m.optJSONObject("reply")?.let { addReplyActions(ctx, b, key, m, it) }
-        m.optJSONObject("nowbar")?.optJSONArray("acts")?.let { addNowBarActions(ctx, b, key, it, kind) }
+        m.optJSONObject("nowbar")?.let { bar ->
+            bar.optJSONArray("acts")?.let { addNowBarActions(ctx, b, key, it, kind) }
+            // Samsung's own description of a Now Bar item. One UI shows it in its status bar chip with the original
+            // app's icon, where the plain Live Update has this app's (and a glyph of ours) on a solid pill.
+            val chipIcon = decodeBitmap(bar.optString("icon").takeIf { !bar.isNull("icon") }) ?: large
+            b.addExtras(Bundle().apply {
+                putInt(NowBar.PREFIX + "style", 1)
+                // The values Clock uses to have its buttons shown on the card.
+                if ((0 until (bar.optJSONArray("acts")?.length() ?: 0)).any { bar.optJSONArray("acts")!!.optString(it).isNotBlank() }) {
+                    putInt(NowBar.PREFIX + "actionType", 1)
+                    putInt(NowBar.PREFIX + "actionPrimarySet", 1)
+                }
+                // The card One UI draws for this doesn't show the notification's own chronometer: it wants a view of ours.
+                m.optJSONObject("chrono")?.let { chrono ->
+                    val view = RemoteViews(ctx.packageName, R.layout.nowbar_chronometer).apply {
+                        val base = SystemClock.elapsedRealtime() + (m.optLong("when") - System.currentTimeMillis())
+                        setChronometer(R.id.nowbar_chronometer, base, null, true)
+                        setChronometerCountDown(R.id.nowbar_chronometer, chrono.optBoolean("down"))
+                    }
+                    putParcelable(NowBar.PREFIX + "chronometerRemoteView", view)
+                    putString(NowBar.PREFIX + "chronometerRemoteViewTag", "nowbar_chronometer")
+                    putInt(NowBar.PREFIX + "chronometerRemoteViewPosition", 1)
+                    putInt(NowBar.PREFIX + "nowbarChronometerPosition", 1)
+                }
+                putString(NowBar.PREFIX + "nowbarPrimaryInfo", m.optString("title"))
+                putString(NowBar.PREFIX + "secondaryInfo", text)
+                chipIcon?.let { putParcelable(NowBar.PREFIX + "chipIcon", Icon.createWithBitmap(it)) }
+            })
+        }
 
         if (kind != null) ongoingPayloads[key] = m else ongoingPayloads.remove(key)
         var n = b.build()
