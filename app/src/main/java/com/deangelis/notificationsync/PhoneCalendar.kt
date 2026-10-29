@@ -15,8 +15,10 @@ import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
 import android.os.SystemClock
+import android.provider.CalendarContract.Attendees
 import android.provider.CalendarContract.Calendars
 import android.provider.CalendarContract.Events
+import android.provider.CalendarContract.Instances
 import android.provider.Settings
 import android.util.Log
 import androidx.activity.ComponentActivity
@@ -41,7 +43,9 @@ import java.util.concurrent.Executors
  *  - "calList" → "calLists" with the calendars events can be added to;
  *  - "calPut" → "calDone" with "eventId": adds the event, or updates it if it's already here;
  *  - "calDel" → "calDone": removes it;
- *  - "calCheck" → "calDone" with "missing": which of "eventIds" aren't in the calendar any more.
+ *  - "calCheck" → "calDone" with "missing": which of "eventIds" aren't in the calendar any more;
+ *  - "calEvents" → "calDone" with "items": the events between "since" and "until" in every visible calendar,
+ *    so the PC's AI knows what's planned already and doesn't propose it again.
  * Without calendar access the answer is ok=false, why="permission", and a notification asks for it.
  */
 object PhoneCalendar {
@@ -79,6 +83,7 @@ object PhoneCalendar {
                     val asked = (0 until ids.length()).map { ids.optLong(it) }.filter { it > 0 }
                     reply.put("ok", true).put("missing", JSONArray(missing(ctx.contentResolver, asked)))
                 }
+                "calEvents" -> reply.put("ok", true).put("items", events(ctx.contentResolver, msg.optLong("since"), msg.optLong("until")))
             }
         } catch (e: Exception) {
             Log.w(TAG, "$t failed", e)
@@ -164,6 +169,42 @@ object PhoneCalendar {
             )?.use { while (it.moveToNext()) present += it.getLong(0) }
         }
         return ids.distinct().filter { it !in present }
+    }
+
+    /** Most events sent back for one "calEvents": a month of a busy calendar. */
+    private const val MAX_EVENTS = 300
+
+    /**
+     * The events (each repetition of a recurring one) overlapping [from]..[to] (epoch ms) in every visible
+     * calendar, whichever app or account they came from, soonest first. Declined ones are left out.
+     */
+    private fun events(cr: ContentResolver, from: Long, to: Long): JSONArray {
+        val out = JSONArray()
+        if (to <= from) return out
+        val uri = Instances.CONTENT_URI.buildUpon()
+            .let { ContentUris.appendId(it, from); ContentUris.appendId(it, to); it }
+            .build()
+        cr.query(
+            uri,
+            arrayOf(Instances.TITLE, Instances.BEGIN, Instances.END, Instances.ALL_DAY, Instances.EVENT_LOCATION, Instances.CALENDAR_DISPLAY_NAME),
+            "${Instances.VISIBLE} = 1 AND ${Instances.SELF_ATTENDEE_STATUS} <> ? AND " +
+                "(${Instances.STATUS} IS NULL OR ${Instances.STATUS} <> ?)",
+            arrayOf(Attendees.ATTENDEE_STATUS_DECLINED.toString(), Events.STATUS_CANCELED.toString()),
+            "${Instances.BEGIN} ASC",
+        )?.use { c ->
+            while (c.moveToNext() && out.length() < MAX_EVENTS) {
+                val title = c.getString(0)?.trim().orEmpty()
+                if (title.isEmpty()) continue
+                out.put(JSONObject()
+                    .put("title", title)
+                    .put("start", c.getLong(1))
+                    .put("end", c.getLong(2))
+                    .put("allDay", !c.isNull(3) && c.getInt(3) == 1)
+                    .put("location", c.getString(4)?.takeIf { it.isNotBlank() } ?: JSONObject.NULL)
+                    .put("calendar", c.getString(5).orEmpty()))
+            }
+        }
+        return out
     }
 
     private fun calendarExists(cr: ContentResolver, id: Long) =
