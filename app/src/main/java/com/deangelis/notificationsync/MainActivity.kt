@@ -507,6 +507,8 @@ private fun App(tick: Int) {
         }
     }
 
+    val hazeState = remember { HazeState() }
+
     // The screen stack, shared by both layouts: the screen being left and the one being shown,
     // lower one first. A screen stays composed while it moves between the two, so nothing reloads.
     @Composable
@@ -520,12 +522,14 @@ private fun App(tick: Int) {
         Box(Modifier.fillMaxSize().background(OneUi.colors.background)) {
             layers.forEach { s ->
                 key(s) {
+                    val isOutgoing = m != null && s == m.from
                     Box(
                         Modifier
                             .fillMaxSize()
                             .graphicsLayer { placeLayer(m, s, moveProgress.value, gesture.value, edge) }
                     ) {
                         CompositionLocalProvider(
+                            LocalHazeState provides if (isOutgoing) null else hazeState,
                             LocalBottomBarInset provides if (isTab(s) && !wide) BottomBarSpace else 0.dp,
                             LocalScrollTarget provides scrollTarget?.takeIf { it.first == s }?.second,
                         ) {
@@ -545,8 +549,6 @@ private fun App(tick: Int) {
             }
         }
     }
-
-    val hazeState = remember { HazeState() }
 
     // Adaptive navigation (Rule 12 / 09 §1): <600dp = floating bottom glass capsule,
     // 600–839dp = left collapsible rail, ≥840dp = left collapsible drawer.
@@ -609,7 +611,11 @@ private fun GraphicsLayerScope.placeLayer(m: Move?, s: String, moveProgress: Flo
     if (m == null) return
     val w = size.width
     when (m.kind) {
-        MoveKind.Tab -> if (s == m.to) alpha = moveProgress
+        MoveKind.Tab -> if (s == m.to) {
+            alpha = ((moveProgress - 0.15f) / 0.85f).coerceIn(0f, 1f)
+        } else {
+            alpha = (1f - moveProgress * 2.5f).coerceIn(0f, 1f)
+        }
         MoveKind.Forward -> if (s == m.to) {
             // One UI 9 page push: new page X 100%→0 (450ms, Push easing).
             translationX = w * (1f - moveProgress)
