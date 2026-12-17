@@ -1,0 +1,96 @@
+name: Build & Release APKs
+
+on:
+  push:
+    tags:
+      - 'v*'
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build-release:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Set up JDK 21
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: 21
+
+      - name: Setup Gradle
+        uses: gradle/actions/setup-gradle@v4
+
+      - name: Build core and plugin APKs
+        run: |
+          ./gradlew :app:assembleDebug \
+            :plugin-notifications:assembleDebug \
+            :plugin-calendar:assembleDebug \
+            :plugin-sharing:assembleDebug \
+            :plugin-second-screen:assembleDebug \
+            :plugin-storage:assembleDebug
+
+      - name: Package release assets and manifest.json
+        run: |
+          mkdir -p release-assets
+          cp app/build/outputs/apk/debug/app-debug.apk release-assets/bes-core.apk
+          cp plugin-notifications/build/outputs/apk/debug/plugin-notifications-debug.apk release-assets/bes-plugin-notifications.apk
+          cp plugin-calendar/build/outputs/apk/debug/plugin-calendar-debug.apk release-assets/bes-plugin-calendar.apk
+          cp plugin-sharing/build/outputs/apk/debug/plugin-sharing-debug.apk release-assets/bes-plugin-sharing.apk
+          cp plugin-second-screen/build/outputs/apk/debug/plugin-second-screen-debug.apk release-assets/bes-plugin-second-screen.apk
+          cp plugin-storage/build/outputs/apk/debug/plugin-storage-debug.apk release-assets/bes-plugin-storage.apk
+
+          python3 - << 'EOF'
+          import hashlib, json, os, re
+          tag = os.environ.get("GITHUB_REF_NAME", "v3.0.0")
+          ver_name = tag.lstrip("v")
+          parts = [int(x) for x in re.findall(r"\d+", ver_name)]
+          ver_code = parts[0] * 10 + (parts[1] if len(parts) > 1 else 0) if parts else 30
+
+          def sha(path):
+              h = hashlib.sha256()
+              with open(path, "rb") as f:
+                  for chunk in iter(lambda: f.read(65536), b""):
+                      h.update(chunk)
+              return h.hexdigest()
+
+          plugins = {
+              "notifications": "bes-plugin-notifications.apk",
+              "calendar": "bes-plugin-calendar.apk",
+              "sharing": "bes-plugin-sharing.apk",
+              "second_screen": "bes-plugin-second-screen.apk",
+              "files": "bes-plugin-storage.apk",
+          }
+          manifest = {
+              "versionCode": ver_code,
+              "versionName": ver_name,
+              "core": {
+                  "asset": "bes-core.apk",
+                  "versionCode": ver_code,
+                  "versionName": ver_name,
+                  "sha256": sha("release-assets/bes-core.apk"),
+              },
+              "plugins": {
+                  pid: {
+                      "asset": asset,
+                      "versionCode": ver_code,
+                      "versionName": ver_name,
+                      "sha256": sha(f"release-assets/{asset}"),
+                  }
+                  for pid, asset in plugins.items()
+              },
+          }
+          with open("release-assets/manifest.json", "w") as f:
+              json.dump(manifest, f, indent=2)
+          EOF
+
+      - name: Publish GitHub Release
+        if: startsWith(github.ref, 'refs/tags/v')
+        uses: softprops/action-gh-release@v2
+        with:
+          generate_release_notes: true
+          files: release-assets/*

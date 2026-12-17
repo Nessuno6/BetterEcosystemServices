@@ -1,0 +1,39 @@
+<?xml version="1.0" encoding="utf-8"?>
+<manifest xmlns:android="http://schemas.android.com/apk/res/android">
+
+    <uses-permission android:name="com.deangelis.betterecosystemservices.permission.PLUGIN_IPC" />
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MEDIA_PROJECTION" />
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_SPECIAL_USE" />
+    <uses-permission android:name="android.permission.RECORD_AUDIO" />
+    <uses-permission android:name="android.permission.WAKE_LOCK" />
+
+    <queries>
+        <package android:name="com.deangelis.betterecosystemservices" />
+    </queries>
+
+    <application
+        android:allowBackup="false"
+        android:label="BES · Screen sharing"
+        android:supportsRtl="true">
+        <activity
+            android:name=".SharingPluginActivity"
+            android:exported="true"
+            android:resizeableActivity="true"
+            android:configChanges="screenSize|smallestScreenSize|screenLayout|orientation|keyboardHidden|density|uiMode">
+            <intent-filter>
+                <action android:name="com.deangelis.betterecosystemservices.ACTION_OPEN_PLUGIN" />
+                <category android:name="android.intent.category.DEFAULT" />
+            </intent-filter>
+        </activity>
+
+        <service
+            android:name=".SharingPluginService"
+            android:exported="true"
+            android:permission="com.deangelis.betterecosystemservices.permission.PLUGIN_IPC">
+            <intent-filter>
+                <action android:name="com.deangelis.betterecosystemservices.ACTION_PLUGIN_SERVICE" />
+            </intent-filter>
+        </service>
+    </application>
+</manifest>

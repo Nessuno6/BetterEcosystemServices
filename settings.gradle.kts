@@ -22,5 +22,13 @@ dependencyResolutionManagement {
     }
 }
 
-rootProject.name = "Notification Sync"
-include(":app")
+rootProject.name = "Better Ecosystem Services"
+include(
+    ":app",
+    ":plugin-api",
+    ":plugin-notifications",
+    ":plugin-calendar",
+    ":plugin-sharing",
+    ":plugin-second-screen",
+    ":plugin-storage",
+)

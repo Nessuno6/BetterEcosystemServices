@@ -23,6 +23,9 @@ import android.widget.Toast
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import com.deangelis.notificationsync.ui.theme.DarkOneUi
+import com.deangelis.notificationsync.ui.theme.OneUiGray
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -255,9 +258,9 @@ open class ScreenViewerActivity : ComponentActivity() {
     private fun Picture(c: Config?) {
         if (c == null) {
             Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                CircularProgressIndicator(color = Color.White)
+                CircularProgressIndicator(color = OneUiGray.G01)
                 Spacer(Modifier.height(16.dp))
-                Text(status.value, color = Color.White, style = MaterialTheme.typography.bodyLarge)
+                Text(status.value, color = OneUiGray.G01, style = MaterialTheme.typography.bodyLarge)
             }
         }
         Box(
@@ -297,7 +300,8 @@ open class ScreenViewerActivity : ComponentActivity() {
         Row(
             modifier
                 .clip(CircleShape)
-                .background(Color(0xCC1C1C1E))
+                .background(DarkOneUi.glass)
+                .border(1.dp, DarkOneUi.glassRim, CircleShape)
                 .padding(horizontal = 8.dp, vertical = 4.dp),
             horizontalArrangement = Arrangement.spacedBy(4.dp),
             verticalAlignment = Alignment.CenterVertically,

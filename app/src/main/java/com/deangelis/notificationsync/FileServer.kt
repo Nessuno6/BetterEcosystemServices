@@ -49,12 +49,14 @@ object FileServer {
         if (segs.isEmpty()) return null
         val root = roots(ctx).firstOrNull { it.id == segs[0] } ?: return null
         val rel = segs.drop(1)
-        if (isProtected(rel)) return null
         val target = if (rel.isEmpty()) root.base else File(root.base, rel.joinToString("/"))
-        // Resolve symlinks and "…/.." and make sure we're still inside the root.
+        // Resolve symlinks and "…/.." and make sure we're still inside the root and outside protected dirs.
         val canonicalBase = runCatching { root.base.canonicalFile }.getOrNull() ?: return null
         val canonical = runCatching { target.canonicalFile }.getOrNull() ?: return null
         if (canonical != canonicalBase && !canonical.path.startsWith(canonicalBase.path + File.separator)) return null
+        val canonicalRel = if (canonical == canonicalBase) emptyList()
+        else canonical.path.removePrefix(canonicalBase.path + File.separator).split(File.separatorChar).filter { it.isNotEmpty() }
+        if (isProtected(canonicalRel)) return null
         return canonical
     }
 

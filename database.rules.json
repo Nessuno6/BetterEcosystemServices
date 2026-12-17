@@ -6,6 +6,9 @@
       "$uid": {
         ".read": "auth != null && auth.uid === $uid",
         ".write": "auth != null && auth.uid === $uid",
+        "unlimited": {
+          ".write": false
+        },
         "rooms": {
           "$room": {
             // 1.4 and earlier: one shared mailbox (only works for two devices).
@@ -33,20 +36,20 @@
         }
       }
     },
-    // Which devices are online right now (for the "devices online" counter).
+    // Which devices are online right now (scoped per user).
     "presence": {
-      ".read": "auth != null",
       "$uid": {
+        ".read": "auth != null && auth.uid === $uid",
         "$device": {
           ".write": "auth != null && auth.uid === $uid"
         }
       }
     },
-    // Estimated bytes downloaded per account per month (for the quota bar).
+    // Estimated bytes downloaded per account per month (scoped per user).
     "usage": {
-      ".read": "auth != null",
       "$month": {
         "$uid": {
+          ".read": "auth != null && auth.uid === $uid",
           ".write": "auth != null && auth.uid === $uid",
           ".validate": "newData.isNumber() && newData.val() >= 0"
         }

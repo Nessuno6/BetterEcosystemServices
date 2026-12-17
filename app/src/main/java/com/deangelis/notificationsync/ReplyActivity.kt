@@ -51,7 +51,10 @@ import com.deangelis.notificationsync.ui.OneUiIconButton
 import com.deangelis.notificationsync.ui.OneUiTextAction
 import com.deangelis.notificationsync.ui.OneUiTextField
 import com.deangelis.notificationsync.ui.theme.NotificationSyncTheme
+import com.deangelis.notificationsync.ui.RecoilKind
+import com.deangelis.notificationsync.ui.recoilClickable
 import com.deangelis.notificationsync.ui.theme.OneUi
+import com.deangelis.notificationsync.ui.theme.OneUiShapes
 import org.json.JSONObject
 
 /**
@@ -180,9 +183,9 @@ private fun ReplySheet(p: JSONObject, onDone: () -> Unit) {
                     color = c.text,
                     modifier = Modifier
                         .fillMaxWidth()
-                        .clip(RoundedCornerShape(18.dp))
+                        .clip(OneUiShapes.TileSmall)
                         .background(c.surfaceVariant)
-                        .clickable { text = r }
+                        .recoilClickable(RecoilKind.Button, OneUiShapes.TileSmall) { text = r }
                         .padding(horizontal = 16.dp, vertical = 12.dp),
                 )
             }

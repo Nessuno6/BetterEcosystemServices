@@ -62,8 +62,8 @@ object CloudSync {
     /** Internet sync switches itself off at this much estimated traffic in a month, well before the free 10 GB. */
     const val LIMIT_BYTES = 7_680L * 1024 * 1024 // 7.5 GB
 
-    /** Developer options password that lifts the limit for the signed-in account. */
-    private const val DEV_PASSWORD = "Giovanni"
+    /** Prevents continuous traffic from resetting the usage flush timer indefinitely. */
+    private val flushScheduled = java.util.concurrent.atomic.AtomicBoolean(false)
 
     /** A message is deleted from Firebase this long after it's sent, read or not (delivery takes well under a second). */
     private const val IN_TRANSIT_MS = 30_000L
@@ -330,14 +330,14 @@ object CloudSync {
         }
         if (wantLimit && limitKey == null) {
             limitKey = key
-            listen(limitListeners, db.getReference("usage").child(month()), object : ValueEventListener {
+            listen(limitListeners, db.getReference("usage").child(month()).child(uid!!), object : ValueEventListener {
                 override fun onDataChange(s: DataSnapshot) {
-                    _state.update { it.copy(monthBytes = total(s)) }
+                    _state.update { it.copy(monthBytes = s.getValue(Long::class.java) ?: 0L) }
                     enforceLimit()
                 }
                 override fun onCancelled(e: DatabaseError) {}
             })
-            listen(limitListeners, db.getReference("users").child(uid!!).child("unlimited"), object : ValueEventListener {
+            listen(limitListeners, db.getReference("users").child(uid).child("unlimited"), object : ValueEventListener {
                 override fun onDataChange(s: DataSnapshot) {
                     _state.update { it.copy(unlimited = s.getValue(Boolean::class.java) == true) }
                     enforceLimit()
@@ -347,9 +347,9 @@ object CloudSync {
         }
         if (uid == null || quotaWatchers == 0) remove(presenceListeners)
         else if (presenceListeners.isEmpty()) {
-            listen(presenceListeners, db.getReference("presence"), object : ValueEventListener {
+            listen(presenceListeners, db.getReference("presence").child(uid), object : ValueEventListener {
                 override fun onDataChange(s: DataSnapshot) {
-                    _state.update { it.copy(devicesOnline = s.children.sumOf { u -> u.childrenCount.toInt() }) }
+                    _state.update { it.copy(devicesOnline = s.childrenCount.toInt()) }
                 }
                 override fun onCancelled(e: DatabaseError) {}
             })
@@ -372,8 +372,8 @@ object CloudSync {
         db.goOnline()
         main.removeCallbacks(goOffline)
         main.postDelayed(goOffline, OFFLINE_DELAY_MS)
-        db.getReference("usage").child(month()).get().addOnSuccessListener { s ->
-            _state.update { it.copy(monthBytes = total(s)) }
+        db.getReference("usage").child(month()).child(uid).get().addOnSuccessListener { s ->
+            _state.update { it.copy(monthBytes = s.getValue(Long::class.java) ?: 0L) }
             enforceLimit()
         }
         db.getReference("users").child(uid).child("unlimited").get().addOnSuccessListener { s ->
@@ -394,13 +394,8 @@ object CloudSync {
 
     // ------------------------------------------------------- developer unlock
 
-    /** Lifts the monthly limit for the signed-in account (all its devices). False if the password is wrong. */
-    fun unlock(password: String): Boolean {
-        val uid = auth.currentUser?.uid ?: return false
-        if (password != DEV_PASSWORD) return false
-        db.getReference("users").child(uid).child("unlimited").setValue(true)
-        return true
-    }
+    /** Quota overrides are managed server-side in Firebase RTDB (no hardcoded client password). */
+    fun unlock(@Suppress("UNUSED_PARAMETER") password: String): Boolean = false
 
     fun relock() {
         val uid = auth.currentUser?.uid ?: return
@@ -464,7 +459,10 @@ object CloudSync {
         if (targets.isEmpty()) return false
         val data = Base64.encodeToString(frame, Base64.NO_WRAP)
         val msg = mapOf("f" to myId, "d" to data, "t" to ServerValue.TIMESTAMP)
-        val paths = targets.map { id -> "inbox/$id/${r.push().key}" }
+        val paths = targets.map { id ->
+            val key = r.push().key ?: java.util.UUID.randomUUID().toString()
+            "inbox/$id/$key"
+        }
         // If we drop off before cleaning up below, the server deletes them for us.
         paths.forEach { r.child(it).onDisconnect().removeValue() }
         r.updateChildren(paths.associateWith { msg }).addOnFailureListener { Log.w(TAG, "relay: send failed", it) }
@@ -488,12 +486,16 @@ object CloudSync {
 
     private fun count(bytes: Int) {
         unreported.addAndGet(bytes.toLong())
-        // Batch the counter writes: one every 30 s at most.
-        main.removeCallbacks(flushTask)
-        main.postDelayed(flushTask, 30_000)
+        // Batch counter writes at most once every 30 s without starving under continuous traffic.
+        if (flushScheduled.compareAndSet(false, true)) {
+            main.postDelayed(flushTask, 30_000)
+        }
     }
 
-    private val flushTask = Runnable { flushUsage() }
+    private val flushTask = Runnable {
+        flushScheduled.set(false)
+        flushUsage()
+    }
 
     private fun flushUsage() {
         val uid = auth.currentUser?.uid ?: return

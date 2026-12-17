@@ -10,10 +10,13 @@ import androidx.compose.runtime.ReadOnlyComposable
 import androidx.compose.runtime.staticCompositionLocalOf
 
 private val LocalOneUiColors = staticCompositionLocalOf { LightOneUi }
+private val LocalOneUiType = staticCompositionLocalOf { OneUiTypography }
 
 object OneUi {
     val colors: OneUiColors
         @Composable @ReadOnlyComposable get() = LocalOneUiColors.current
+    val type: OneUiType
+        @Composable @ReadOnlyComposable get() = LocalOneUiType.current
 }
 
 @Composable
@@ -22,18 +25,22 @@ fun NotificationSyncTheme(
     content: @Composable () -> Unit,
 ) {
     val c = if (darkTheme) DarkOneUi else LightOneUi
-    // Material components we still use (text fields, ripples, selection) get the same fixed palette.
     val scheme = (if (darkTheme) darkColorScheme() else lightColorScheme()).copy(
         primary = c.primary,
         onPrimary = c.onPrimary,
         background = c.background,
         onBackground = c.text,
         surface = c.surface,
+        surfaceContainer = c.surfaceVariant,
         onSurface = c.text,
         onSurfaceVariant = c.textSecondary,
+        outlineVariant = c.divider,
         error = c.error,
     )
-    CompositionLocalProvider(LocalOneUiColors provides c) {
+    CompositionLocalProvider(
+        LocalOneUiColors provides c,
+        LocalOneUiType provides OneUiTypography,
+    ) {
         MaterialTheme(colorScheme = scheme, typography = Typography, content = content)
     }
 }

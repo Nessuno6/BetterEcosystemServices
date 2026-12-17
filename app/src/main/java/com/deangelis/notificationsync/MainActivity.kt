@@ -20,9 +20,11 @@ import android.provider.Settings
 import androidx.activity.ComponentActivity
 import androidx.activity.BackEventCompat
 import androidx.compose.animation.core.Animatable
-import androidx.compose.animation.core.animateFloatAsState
-import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.tween
+import com.deangelis.notificationsync.ui.LocalHazeState
+import com.deangelis.notificationsync.ui.OneUiDuration
+import com.deangelis.notificationsync.ui.OneUiEasing
+import dev.chrisbanes.haze.HazeState
 import androidx.compose.runtime.key
 import androidx.compose.runtime.saveable.rememberSaveableStateHolder
 import androidx.compose.ui.draw.clipToBounds
@@ -161,12 +163,21 @@ class MainActivity : ComponentActivity() {
         super.onCreate(savedInstanceState)
         if (savedInstanceState == null) intent.getStringExtra(EXTRA_PAGE)?.let { requestedPage.value = it }
         enableEdgeToEdge()
+        // One UI 9 high refresh rate (120Hz) + touch boost.
+        display?.supportedModes?.maxByOrNull { it.refreshRate }?.let { mode ->
+            window.attributes = window.attributes.apply {
+                preferredDisplayModeId = mode.modeId
+                preferredRefreshRate = mode.refreshRate
+            }
+        }
+        window.frameRateBoostOnTouchEnabled = true
         val lockOn = SyncPrefs.appLock(this)
         if (!lockOn) AppLock.unlock()
         // With the lock on, the recents preview mustn't show what's behind it.
         setRecentsScreenshotEnabled(!lockOn)
         SyncEngine.start(this)
         History.load(this)
+        PluginManager.refresh(this)
         setContent {
             NotificationSyncTheme {
                 val locked by AppLock.locked.collectAsState()
@@ -187,6 +198,7 @@ class MainActivity : ComponentActivity() {
     override fun onResume() {
         super.onResume()
         resumeTick.intValue++
+        PluginManager.refresh(this)
         SyncEngine.wake() // look for devices again while the app is on screen
     }
 
@@ -271,6 +283,8 @@ private data class Move(val from: String, val to: String, val kind: MoveKind)
 private fun App(tick: Int) {
     val ctx = LocalContext.current
     var screen by rememberSaveable { mutableStateOf("home") }
+    // Explicit back stack so cross-tab navigation (e.g. Home → Notifications → Pair) returns cleanly.
+    var backStack by rememberSaveable { mutableStateOf(emptyList<String>()) }
     // Opened from a notification for a particular screen.
     val requested by MainActivity.requestedPage.collectAsState()
     LaunchedEffect(requested) {
@@ -287,8 +301,8 @@ private fun App(tick: Int) {
     var searchFrom by rememberSaveable { mutableStateOf("settings") }
     var searchResult by rememberSaveable { mutableStateOf<String?>(null) }
     var scrollTarget by remember { mutableStateOf<Pair<String, ScrollTarget>?>(null) }
-    // Detail screens return to the tab (or screen) they were opened from.
-    fun parentOf(s: String) = when (s) {
+    // Detail screens return to the previous screen on the back stack, falling back to parentRoute().
+    fun parentOf(s: String) = backStack.lastOrNull() ?: when (s) {
         "search" -> searchFrom
         searchResult -> "search"
         else -> parentRoute(s)
@@ -316,7 +330,7 @@ private fun App(tick: Int) {
 
     fun finish(m: Move, durationMs: Int) {
         moveJob = navScope.launch {
-            moveProgress.animateTo(1f, tween(durationMs, easing = FastOutSlowInEasing))
+            moveProgress.animateTo(1f, tween(durationMs, easing = OneUiEasing.Default))
             if (move == m) move = null
             gesture.snapTo(0f)
         }
@@ -327,8 +341,13 @@ private fun App(tick: Int) {
         if (to == from) return
         val kind = when {
             isTab(from) && isTab(to) -> MoveKind.Tab
-            isAncestor(to, from) -> MoveKind.Back
+            to == backStack.lastOrNull() || isAncestor(to, from) -> MoveKind.Back
             else -> MoveKind.Forward
+        }
+        backStack = when (kind) {
+            MoveKind.Tab -> emptyList()
+            MoveKind.Forward -> backStack + from
+            MoveKind.Back -> if (backStack.lastOrNull() == to) backStack.dropLast(1) else emptyList()
         }
         if (kind == MoveKind.Forward) holder.removeState(to)
         if (to == "search" && kind == MoveKind.Forward) searchFrom = from
@@ -337,11 +356,17 @@ private fun App(tick: Int) {
         edge = BackEventCompat.EDGE_LEFT
         move = m
         screen = to
+        val duration = when (kind) {
+            MoveKind.Tab -> OneUiDuration.Default
+            MoveKind.Forward -> OneUiDuration.PushEnter
+            MoveKind.Back -> OneUiDuration.PopExit
+        }
+        val easing = if (kind == MoveKind.Forward) OneUiEasing.Push else OneUiEasing.Default
         // Undispatched, so the reset lands before the next frame draws the new move.
         moveJob = navScope.launch(start = CoroutineStart.UNDISPATCHED) {
             moveProgress.snapTo(0f)
             gesture.snapTo(0f)
-            moveProgress.animateTo(1f, tween(if (kind == MoveKind.Tab) 220 else 350, easing = FastOutSlowInEasing))
+            moveProgress.animateTo(1f, tween(duration, easing = easing))
             if (move == m) move = null
         }
     }
@@ -378,11 +403,12 @@ private fun App(tick: Int) {
                 gesture.snapTo(e.progress)
             }
             screen = m.to
-            finish(m, 250)
+            if (backStack.lastOrNull() == m.to) backStack = backStack.dropLast(1)
+            finish(m, OneUiDuration.PopExit)
         } catch (e: CancellationException) {
             // This coroutine is cancelled too, so settle back from another scope.
             moveJob = navScope.launch {
-                gesture.animateTo(0f, tween(200, easing = FastOutSlowInEasing))
+                gesture.animateTo(0f, tween(OneUiDuration.GoToTop, easing = OneUiEasing.Default))
                 if (move == m) move = null
             }
             throw e
@@ -520,32 +546,47 @@ private fun App(tick: Int) {
         }
     }
 
-    // Adaptive navigation: a floating bottom pill on phones (and folded/compact windows), a side
-    // rail on wide screens — tablets, unfolded foldables, desktop/DeX, landscape.
-    BoxWithConstraints(Modifier.fillMaxSize()) {
-        val wide = maxWidth >= 840.dp
-        if (wide) {
-            // The rail keeps its space even while hidden, so screens don't jump sideways as it comes
-            // and goes. A back gesture toward a tab brings it in with the tab it's revealing.
-            val m = move
-            val railVisible = topLevel || (m?.kind == MoveKind.Back && isTab(m.to))
-            val rail by animateFloatAsState(if (railVisible) 1f else 0f, tween(220), label = "rail")
-            Row(Modifier.fillMaxSize()) {
-                Box(Modifier.graphicsLayer { alpha = rail; translationX = -size.width * 0.5f * (1f - rail) }) {
-                    OneUiNavRail(tabs, selected = m?.to ?: screen, onSelect = { if (topLevel) navigate(it) })
+    val hazeState = remember { HazeState() }
+
+    // Adaptive navigation (Rule 12 / 09 §1): <600dp = floating bottom glass capsule,
+    // 600–839dp = left collapsible rail, ≥840dp = left collapsible drawer.
+    CompositionLocalProvider(LocalHazeState provides hazeState) {
+        BoxWithConstraints(Modifier.fillMaxSize().background(OneUi.colors.background)) {
+            val useSideNav = maxWidth >= 600.dp
+            val expandedDrawer = maxWidth >= 840.dp
+            if (useSideNav) {
+                val m = move
+                val navVisible = topLevel || (m?.kind == MoveKind.Back && isTab(m.to))
+                Row(Modifier.fillMaxSize()) {
+                    AnimatedVisibility(
+                        visible = navVisible,
+                        enter = fadeIn(tween(OneUiDuration.Default, easing = OneUiEasing.Default)) +
+                            slideInHorizontally(tween(OneUiDuration.Default, easing = OneUiEasing.Default)) { -it },
+                        exit = fadeOut(tween(OneUiDuration.Short, easing = OneUiEasing.Exit)) +
+                            slideOutHorizontally(tween(OneUiDuration.Short, easing = OneUiEasing.Exit)) { -it },
+                    ) {
+                        OneUiNavRail(
+                            tabs = tabs,
+                            selected = m?.to ?: screen,
+                            onSelect = { if (topLevel) navigate(it) },
+                            expandedDefault = expandedDrawer,
+                        )
+                    }
+                    Box(Modifier.weight(1f).fillMaxHeight().clipToBounds()) { Screens(wide = true) }
                 }
-                Box(Modifier.weight(1f).fillMaxHeight().clipToBounds()) { Screens(wide = true) }
-            }
-        } else {
-            Box(Modifier.fillMaxSize()) {
-                Screens(wide = false)
-                AnimatedVisibility(
-                    visible = topLevel,
-                    modifier = Modifier.align(Alignment.BottomCenter),
-                    enter = fadeIn() + slideInVertically { it },
-                    exit = fadeOut() + slideOutVertically { it },
-                ) {
-                    OneUiBottomBar(tabs, selected = screen, onSelect = ::navigate)
+            } else {
+                Box(Modifier.fillMaxSize()) {
+                    Screens(wide = false)
+                    AnimatedVisibility(
+                        visible = topLevel,
+                        modifier = Modifier.align(Alignment.BottomCenter),
+                        enter = fadeIn(tween(OneUiDuration.Default, easing = OneUiEasing.Default)) +
+                            slideInVertically(tween(OneUiDuration.Default, easing = OneUiEasing.Default)) { it },
+                        exit = fadeOut(tween(OneUiDuration.Short, easing = OneUiEasing.Exit)) +
+                            slideOutVertically(tween(OneUiDuration.Short, easing = OneUiEasing.Exit)) { it },
+                    ) {
+                        OneUiBottomBar(tabs, selected = screen, onSelect = ::navigate)
+                    }
                 }
             }
         }
@@ -570,10 +611,12 @@ private fun GraphicsLayerScope.placeLayer(m: Move?, s: String, moveProgress: Flo
     when (m.kind) {
         MoveKind.Tab -> if (s == m.to) alpha = moveProgress
         MoveKind.Forward -> if (s == m.to) {
-            translationX = w * 0.25f * (1f - moveProgress)
-            alpha = moveProgress
+            // One UI 9 page push: new page X 100%→0 (450ms, Push easing).
+            translationX = w * (1f - moveProgress)
         } else {
-            translationX = -w * 0.1f * moveProgress
+            // Old page slides to -33% and fades out over the first 150ms (1/3 of 450ms).
+            translationX = -w * 0.33f * moveProgress
+            alpha = (1f - moveProgress * 3f).coerceIn(0f, 1f)
         }
         MoveKind.Back -> {
             val dir = if (edge == BackEventCompat.EDGE_RIGHT) -1f else 1f
@@ -583,11 +626,11 @@ private fun GraphicsLayerScope.placeLayer(m: Move?, s: String, moveProgress: Flo
                 scaleY = scale
                 translationX = dir * (gesture * (w / 20f - 8.dp.toPx()) + moveProgress * w)
                 if (gesture > 0f) {
-                    shape = RoundedCornerShape(32.dp * gesture)
+                    shape = RoundedCornerShape(28.dp * gesture)
                     clip = true
                 }
             } else {
-                translationX = -dir * w * 0.1f * (1f - backReveal(moveProgress, gesture))
+                translationX = -dir * w * 0.33f * (1f - backReveal(moveProgress, gesture))
             }
         }
     }

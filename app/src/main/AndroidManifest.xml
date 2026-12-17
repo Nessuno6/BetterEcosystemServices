@@ -38,13 +38,30 @@
     <uses-permission android:name="android.permission.READ_CALENDAR" />
     <uses-permission android:name="android.permission.WRITE_CALENDAR" />
 
+    <!-- Storage sharing plugin / fallback: All files access for internal shared storage. -->
+    <uses-permission
+        android:name="android.permission.MANAGE_EXTERNAL_STORAGE"
+        tools:ignore="ScopedStorage" />
+    <!-- Installing official plugins and updates directly from GitHub Releases. -->
+    <uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES" />
     <!-- "Show system apps" lists every installed package, not just ones with a launcher icon. -->
     <uses-permission
         android:name="android.permission.QUERY_ALL_PACKAGES"
         tools:ignore="QueryAllPackagesPermission" />
 
-    <!-- Lets us resolve app names/icons and open the same app locally when a mirror is tapped. -->
+    <!-- Signature-protected IPC permission shared with official Better Ecosystem Services plugins. -->
+    <permission
+        android:name="com.deangelis.betterecosystemservices.permission.PLUGIN_IPC"
+        android:protectionLevel="signature" />
+    <uses-permission android:name="com.deangelis.betterecosystemservices.permission.PLUGIN_IPC" />
+
+    <!-- Lets us resolve app names/icons, open local apps, and discover installed BES plugins. -->
     <queries>
+        <package android:name="com.deangelis.betterecosystemservices.plugin.notifications" />
+        <package android:name="com.deangelis.betterecosystemservices.plugin.calendar" />
+        <package android:name="com.deangelis.betterecosystemservices.plugin.sharing" />
+        <package android:name="com.deangelis.betterecosystemservices.plugin.secondscreen" />
+        <package android:name="com.deangelis.betterecosystemservices.plugin.storage" />
         <intent>
             <action android:name="android.intent.action.MAIN" />
             <category android:name="android.intent.category.LAUNCHER" />
@@ -173,7 +190,6 @@
         <activity
             android:name=".ReceiverActivity"
             android:exported="false"
-            android:screenOrientation="sensorLandscape"
             android:launchMode="singleTask"
             android:taskAffinity="com.deangelis.notificationsync.receiver"
             android:label="Second screen"
@@ -220,6 +236,20 @@
                 android:name="android.service.quicksettings.TOGGLEABLE_TILE"
                 android:value="true" />
         </service>
+
+        <!-- Binder IPC bridge for official Better Ecosystem Services plugin APKs. -->
+        <service
+            android:name=".BesCoreBridgeService"
+            android:exported="true"
+            android:permission="com.deangelis.betterecosystemservices.permission.PLUGIN_IPC">
+            <intent-filter>
+                <action android:name="com.deangelis.betterecosystemservices.ACTION_CORE_BRIDGE" />
+            </intent-filter>
+        </service>
+
+        <receiver
+            android:name=".InstallResultReceiver"
+            android:exported="false" />
 
         <!-- Shizuku: an alternative to root for screen mirroring and app casting (runs as the ADB shell). -->
         <provider

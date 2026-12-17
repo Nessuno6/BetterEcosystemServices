@@ -371,15 +371,20 @@ object PhoneCalendar {
         }
         // A summary opens the list of summaries; a calendar update, the review (or the app). With the app
         // already open, single-top + clear-top hand it the page to show instead of just bringing it forward.
+        val page = when {
+            msg.optString("t") == "calDigest" -> "summaries"
+            msg.optInt("toReview") > 0 -> "review"
+            else -> null
+        }
+        val reqCode = when (page) {
+            "summaries" -> 3
+            "review" -> 4
+            else -> 5
+        }
         val open = PendingIntent.getActivity(
-            ctx, 3, Intent(ctx, MainActivity::class.java)
+            ctx, reqCode, Intent(ctx, MainActivity::class.java)
                 .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP or Intent.FLAG_ACTIVITY_SINGLE_TOP)
-                .apply {
-                    when {
-                        msg.optString("t") == "calDigest" -> putExtra(MainActivity.EXTRA_PAGE, "summaries")
-                        msg.optInt("toReview") > 0 -> putExtra(MainActivity.EXTRA_PAGE, "review")
-                    }
-                },
+                .apply { if (page != null) putExtra(MainActivity.EXTRA_PAGE, page) },
             PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT,
         )
         val b = NotificationCompat.Builder(ctx, SUMMARY_CHANNEL)

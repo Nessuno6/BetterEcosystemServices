@@ -1,7 +1,14 @@
 package com.deangelis.notificationsync
 
+import android.content.Intent
 import android.widget.Toast
 import androidx.annotation.DrawableRes
+import androidx.core.net.toUri
+import com.deangelis.bes.plugin.api.BesPluginContract
+import androidx.compose.runtime.LaunchedEffect
+import com.deangelis.notificationsync.ui.OneUiDialog
+import com.deangelis.notificationsync.ui.OneUiProgressRow
+import com.deangelis.notificationsync.ui.OneUiTextAction
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.isSystemInDarkTheme
@@ -35,6 +42,7 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.unit.dp
 import com.deangelis.notificationsync.ui.GroupDivider
+import com.deangelis.notificationsync.ui.OneUiAction
 import com.deangelis.notificationsync.ui.OneUiGroup
 import com.deangelis.notificationsync.ui.OneUiRow
 import com.deangelis.notificationsync.ui.OneUiScreen
@@ -90,9 +98,10 @@ enum class Service(
     ),
 }
 
+/** One UI 9 omits trailing chevrons on standard drill-down list rows. */
 @Composable
 internal fun Chevron() {
-    Icon(painterResource(R.drawable.ic_chevron), null, tint = OneUi.colors.textSecondary, modifier = Modifier.size(20.dp))
+    // Intentionally empty per One UI 9 spec (references/07, 13-review-checklist).
 }
 
 /** A service's icon in a tinted circle, as on Home and at the top of each service page. */
@@ -174,13 +183,94 @@ internal fun HomeScreen(tick: Int, onOpen: (Service) -> Unit, onOpenGeneral: () 
     val pcs = peers.values.filter { it.pc && it.active }
     val pcOnline = pcs.firstOrNull { status.via(it.id) != SyncEngine.Via.Offline }
     val waitingForPc by PcOutbox.waiting.collectAsState()
+    val installedPlugins by PluginManager.plugins.collectAsState()
+    val updater by GitHubUpdater.state.collectAsState()
+    val scope = rememberCoroutineScope()
+    var installPrompt by remember { mutableStateOf<Service?>(null) }
+
+    LaunchedEffect(Unit) {
+        PluginManager.refresh(ctx)
+        if (updater.release == null && !updater.checking) {
+            GitHubUpdater.checkForUpdates(ctx)
+        }
+    }
+
+    fun installPlugin(service: Service) {
+        val desc = PluginManager.descriptorFor(service)
+        scope.launch {
+            val rel = GitHubUpdater.state.value.release ?: GitHubUpdater.checkForUpdates(ctx)
+            val asset = rel?.plugins?.get(desc)
+            if (asset == null) {
+                Toast.makeText(ctx, "Couldn't find ${desc.displayName} plugin on GitHub Releases", Toast.LENGTH_LONG).show()
+                return@launch
+            }
+            val err = GitHubUpdater.downloadAndInstall(ctx, asset, desc.displayName)
+            if (err != null) Toast.makeText(ctx, err, Toast.LENGTH_LONG).show()
+        }
+    }
+
+    installPrompt?.let { svc ->
+        OneUiDialog(
+            title = "Install ${svc.title}?",
+            confirmText = "Install",
+            onConfirm = {
+                installPrompt = null
+                installPlugin(svc)
+            },
+            onDismiss = { installPrompt = null },
+        ) {
+            Text(
+                "${svc.title} is an optional plugin downloaded from Better Ecosystem Services on GitHub Releases.",
+                style = MaterialTheme.typography.bodyMedium,
+                color = c.textSecondary,
+            )
+        }
+    }
 
     OneUiScreen(
         title = "Better Ecosystem Services",
         logo = if (isSystemInDarkTheme()) R.drawable.logo_dark else R.drawable.logo_light,
         subtitle = { LinkSubtitle(link) },
+        actions = listOf(OneUiAction(R.drawable.ic_search, "Search settings", onOpenSearch)),
+        showActionsInHero = false,
     ) {
         item(key = "search") { OneUiSearchLink("Search settings", onOpenSearch) }
+        updater.activeDownload?.let { label ->
+            item(key = "downloading") {
+                OneUiGroup(Modifier.padding(top = 8.dp)) {
+                    OneUiProgressRow(
+                        title = "Downloading $label",
+                        value = "${(updater.downloadProgress * 100).toInt()}%",
+                        fraction = updater.downloadProgress,
+                    )
+                }
+            }
+        }
+        val coreUpdate = updater.release?.core?.takeIf { GitHubUpdater.hasCoreUpdate(ctx) }
+        if (coreUpdate != null && updater.activeDownload == null) {
+            item(key = "core-update") {
+                OneUiGroup(Modifier.padding(top = 8.dp)) {
+                    OneUiRow(
+                        title = "Update available (${coreUpdate.versionName})",
+                        summary = "Download and install the latest Better Ecosystem Services from GitHub",
+                        summaryColor = c.primary,
+                        leading = { StatusDot(c.primary) },
+                        onClick = {
+                            scope.launch {
+                                val err = GitHubUpdater.downloadAndInstall(ctx, coreUpdate, "Better Ecosystem Services ${coreUpdate.versionName}")
+                                if (err != null) Toast.makeText(ctx, err, Toast.LENGTH_LONG).show()
+                            }
+                        },
+                        trailing = { OneUiTextAction("Update") {
+                            scope.launch {
+                                val err = GitHubUpdater.downloadAndInstall(ctx, coreUpdate, "Better Ecosystem Services ${coreUpdate.versionName}")
+                                if (err != null) Toast.makeText(ctx, err, Toast.LENGTH_LONG).show()
+                            }
+                        } },
+                    )
+                }
+            }
+        }
         if (paused) {
             item(key = "paused") {
                 OneUiGroup(Modifier.padding(top = 8.dp)) {
@@ -213,8 +303,14 @@ internal fun HomeScreen(tick: Int, onOpen: (Service) -> Unit, onOpenGeneral: () 
         item(key = "services") {
             OneUiGroup {
                 Service.entries.forEachIndexed { i, s ->
-                    if (i > 0) GroupDivider(start = 80.dp)
-                    val (summary, color) = when (s) {
+                    if (i > 0) GroupDivider(start = 72.dp)
+                    val pluginDesc = PluginManager.descriptorFor(s)
+                    val pluginState = installedPlugins[pluginDesc]
+                    val pluginInstalled = pluginState?.installed == true
+                    val pluginUpdate = updater.release?.plugins?.get(pluginDesc)?.takeIf { GitHubUpdater.hasPluginUpdate(pluginDesc) }
+                    val (summary, color) = if (!pluginInstalled) {
+                        "Plugin not installed · install from GitHub" to c.textSecondary
+                    } else when (s) {
                         Service.Notifications -> when {
                             setupMissing -> "Finish setup to start syncing" to c.warning
                             !paired -> "Not paired" to c.textSecondary
@@ -254,9 +350,13 @@ internal fun HomeScreen(tick: Int, onOpen: (Service) -> Unit, onOpenGeneral: () 
                         title = s.title,
                         summary = summary,
                         summaryColor = color,
-                        leading = { ServiceIcon(s.icon, enabled = s.available) },
-                        onClick = { onOpen(s) },
-                        trailing = { Chevron() },
+                        leading = { ServiceIcon(s.icon, enabled = pluginInstalled) },
+                        onClick = { if (pluginInstalled) onOpen(s) else installPrompt = s },
+                        trailing = when {
+                            !pluginInstalled -> { { OneUiTextAction("Install") { installPlugin(s) } } }
+                            pluginUpdate != null -> { { OneUiTextAction("Update") { installPlugin(s) } } }
+                            else -> null
+                        },
                     )
                 }
             }
@@ -269,41 +369,16 @@ internal fun HomeScreen(tick: Int, onOpen: (Service) -> Unit, onOpenGeneral: () 
     }
 }
 
-/** The page of a service that isn't built yet: what it will do. */
-@Composable
-internal fun UpcomingServiceScreen(service: Service, onBack: () -> Unit) {
-    val c = OneUi.colors
-    OneUiScreen(
-        title = service.title,
-        navigationIcon = R.drawable.ic_back,
-        onNavigate = onBack,
-        subtitle = { Text("Coming soon", style = MaterialTheme.typography.bodyMedium, color = c.textSecondary) },
-    ) {
-        serviceIntro(service)
-        sectionHeader("Status")
-        item(key = "status") {
-            OneUiGroup {
-                OneUiRow(
-                    title = "Not available yet",
-                    summary = "${service.title} arrives in a future update, using the pairing you already have",
-                    leading = { StatusDot(c.textSecondary) },
-                )
-            }
-        }
-        footnote(
-            "Android asks for permission each time a screen or app starts being shared, and protected content " +
-                "(like streaming video) shows as black. With Shizuku or root, the permission prompt can be skipped.",
-            key = "upcoming-footer",
-        )
-    }
-}
-
 // ------------------------------------------------------------------ settings
 
 /** The Settings tab: general settings, then one page per service. */
 @Composable
 internal fun SettingsHomeScreen(onOpenGeneral: () -> Unit, onOpen: (Service) -> Unit, onOpenSearch: () -> Unit) {
-    OneUiScreen(title = "Settings") {
+    OneUiScreen(
+        title = "Settings",
+        actions = listOf(OneUiAction(R.drawable.ic_search, "Search settings", onOpenSearch)),
+        showActionsInHero = false,
+    ) {
         item(key = "search") { OneUiSearchLink("Search settings", onOpenSearch) }
         item(key = "general") {
             OneUiGroup(Modifier.padding(top = 8.dp)) {
@@ -320,7 +395,7 @@ internal fun SettingsHomeScreen(onOpenGeneral: () -> Unit, onOpen: (Service) -> 
         item(key = "service-settings") {
             OneUiGroup {
                 Service.entries.forEachIndexed { i, s ->
-                    if (i > 0) GroupDivider(start = 80.dp)
+                    if (i > 0) GroupDivider(start = 72.dp)
                     OneUiRow(
                         title = s.title,
                         summary = when (s) {
@@ -365,6 +440,8 @@ internal fun AboutScreen(
     val version = remember {
         runCatching { ctx.packageManager.getPackageInfo(ctx.packageName, 0).versionName }.getOrNull() ?: "?"
     }
+    val updater by GitHubUpdater.state.collectAsState()
+    val installedPlugins by PluginManager.plugins.collectAsState()
 
     OneUiScreen(title = "About") {
         item(key = "app") {
@@ -437,6 +514,78 @@ internal fun AboutScreen(
                 OneUiRow(title = "Author", summary = "Claude (Anthropic)")
                 GroupDivider()
                 OneUiRow(title = "Co-author", summary = "Francesco De Angelis")
+                GroupDivider()
+                val updateSummary = when {
+                    updater.checking -> "Checking GitHub Releases…"
+                    updater.activeDownload != null -> "Downloading ${updater.activeDownload} (${(updater.downloadProgress * 100).toInt()}%)"
+                    GitHubUpdater.hasCoreUpdate(ctx) -> "Version ${updater.release?.core?.versionName} available · tap to install"
+                    updater.error != null -> "Couldn't check: ${updater.error}"
+                    updater.release != null -> "Up to date (${updater.release?.tagName})"
+                    else -> "Check GitHub Releases for app and plugin updates"
+                }
+                OneUiRow(
+                    title = "Check for updates",
+                    summary = updateSummary,
+                    summaryColor = if (GitHubUpdater.hasCoreUpdate(ctx)) c.primary else c.textSecondary,
+                    onClick = {
+                        scope.launch {
+                            val core = updater.release?.core
+                            if (core != null && GitHubUpdater.hasCoreUpdate(ctx)) {
+                                val err = GitHubUpdater.downloadAndInstall(ctx, core, "Better Ecosystem Services ${core.versionName}")
+                                if (err != null) say(err)
+                            } else {
+                                val rel = GitHubUpdater.checkForUpdates(ctx)
+                                if (rel != null && !GitHubUpdater.hasCoreUpdate(ctx)) say("Up to date (${rel.tagName})")
+                            }
+                        }
+                    },
+                )
+                GroupDivider()
+                OneUiRow(
+                    title = "GitHub repository",
+                    summary = BesPluginContract.GITHUB_REPO_URL,
+                    onClick = {
+                        runCatching {
+                            ctx.startActivity(Intent(Intent.ACTION_VIEW, BesPluginContract.GITHUB_REPO_URL.toUri()))
+                        }
+                    },
+                )
+            }
+        }
+        sectionHeader("Plugins")
+        item(key = "plugins") {
+            OneUiGroup {
+                BesPluginContract.Plugin.entries.forEachIndexed { i, p ->
+                    if (i > 0) GroupDivider()
+                    val st = installedPlugins[p]
+                    val installed = st?.installed == true
+                    val hasUpdate = GitHubUpdater.hasPluginUpdate(p)
+                    val summary = when {
+                        !installed -> "Not installed · tap Install to get from GitHub"
+                        hasUpdate -> "Installed (${st?.versionName}) · update available"
+                        else -> "Installed (${st?.versionName ?: "3.0.0"})"
+                    }
+                    OneUiRow(
+                        title = p.displayName,
+                        summary = summary,
+                        summaryColor = if (hasUpdate) c.primary else c.textSecondary,
+                        onClick = { if (installed) PluginManager.openPluginInfo(ctx, p) },
+                        trailing = {
+                            if (!installed || hasUpdate) {
+                                OneUiTextAction(if (hasUpdate) "Update" else "Install") {
+                                    scope.launch {
+                                        val rel = GitHubUpdater.state.value.release ?: GitHubUpdater.checkForUpdates(ctx)
+                                        val asset = rel?.plugins?.get(p)
+                                        if (asset == null) say("Plugin not found in latest GitHub release")
+                                        else GitHubUpdater.downloadAndInstall(ctx, asset, p.displayName)?.let(::say)
+                                    }
+                                }
+                            } else {
+                                OneUiTextAction("Uninstall") { PluginManager.uninstall(ctx, p) }
+                            }
+                        },
+                    )
+                }
             }
         }
     }

@@ -61,10 +61,11 @@ object ScreenMirror {
     private fun startConsent(ctx: Context, s: Session, asked: Boolean) {
         val i = consentIntent(ctx, s, asked)
         if (Privileged.enabled(ctx)) {
+            fun q(v: String) = "'${v.replace("'", "'\\''")}'"
             // Root can open the capture screen from the background, and lets it skip the prompt.
             Thread {
                 if (!Privileged.run(ctx, "am start -n ${ctx.packageName}/${CaptureConsentActivity::class.java.name} " +
-                        "--es peer ${s.peer} --es name '${s.peerName.replace("'", "")}' --es session ${s.id} --ez asked $asked")
+                        "--es peer ${q(s.peer)} --es name ${q(s.peerName)} --es session ${q(s.id)} --ez asked $asked")
                 ) ctx.startActivity(i)
             }.start()
         } else {

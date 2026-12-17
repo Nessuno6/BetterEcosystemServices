@@ -2,13 +2,18 @@ package com.deangelis.notificationsync.ui
 
 import android.view.HapticFeedbackConstants
 import androidx.annotation.DrawableRes
+import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.LinearEasing
 import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.scaleIn
+import androidx.compose.animation.scaleOut
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
-import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.scrollBy
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -28,10 +33,12 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.navigationBars
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBars
+import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.systemBars
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
@@ -57,6 +64,7 @@ import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.withFrameNanos
@@ -66,20 +74,21 @@ import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.draw.drawWithContent
-import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.geometry.Rect
-import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.RectangleShape
 import androidx.compose.ui.graphics.Shape
 import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.layout.boundsInRoot
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
@@ -93,19 +102,33 @@ import androidx.compose.ui.unit.max
 import androidx.compose.ui.unit.sp
 import com.deangelis.notificationsync.R
 import com.deangelis.notificationsync.ui.theme.OneUi
+import com.deangelis.notificationsync.ui.theme.OneUiDimens
+import com.deangelis.notificationsync.ui.theme.OneUiGray
+import com.deangelis.notificationsync.ui.theme.OneUiShapes
+import dev.chrisbanes.haze.HazeState
+import dev.chrisbanes.haze.hazeSource
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.withTimeoutOrNull
 
 private val GroupRadius = 26.dp
-private val RowPaddingH = 24.dp
-private val CompactBarHeight = 56.dp
-private val MaxContentWidth = 720.dp
+private val RowPaddingH = 16.dp
+private val SectionLabelStart = 14.dp
+private val CompactBarHeight = OneUiDimens.ToolbarHeight
+private val MaxContentWidth = 640.dp
 
-/** Height the floating bottom bar takes, so screens can scroll their last row above it. */
-val BottomBarSpace = 88.dp
+/** Height the floating bottom bar takes (56 + 8 + 16), so screens clear it when scrolled. */
+val BottomBarSpace = OneUiDimens.BottomNavHeight + OneUiDimens.BottomNavOffset + 16.dp
 
-/** Extra bottom padding for [OneUiScreen] while the bottom bar is showing. */
+/** Extra bottom padding for [OneUiScreen] while the floating bottom bar is showing. */
 val LocalBottomBarInset = compositionLocalOf { 0.dp }
+
+/** An action rendered in the hero bar and docked into the floating top-right glass pill on collapse. */
+data class OneUiAction(
+    @DrawableRes val icon: Int,
+    val label: String,
+    val onClick: () -> Unit,
+)
 
 /**
  * A row a search result points at: [item] is the key of the list item holding it, [rows] the titles
@@ -119,26 +142,18 @@ val LocalScrollTarget = compositionLocalOf<ScrollTarget?> { null }
 /** A search result being pointed out on its screen, and how brightly it glows right now. */
 private class Spotlight(val target: ScrollTarget) {
     val glow = Animatable(0f)
-    /** Where the row was last laid out, in root coordinates, once it's on screen. */
     var rowBounds: Rect? = null
-    /** Light up the whole item: there's no row to point at, or it isn't showing (it depends on a setting). */
     var wholeItem by mutableStateOf(target.rows.isEmpty())
 }
 
-/** The screen's spotlight, for its rows; and the item's, for the group or control holding the target. */
 private val LocalSpotlight = compositionLocalOf<Spotlight?> { null }
 private val LocalItemSpotlight = compositionLocalOf<Spotlight?> { null }
 
-/** The keys of a screen's list items in order, and where the list starts, to find a search result in it. */
 private class ItemKeys {
     var keys: List<Any?> = emptyList()
     var listTop = 0f
 }
 
-/**
- * Passes items through to the real list, noting each key in order: lazy lists can only scroll to an
- * index, and the item a search result names may be anywhere, not yet composed.
- */
 private class KeyedScope(private val inner: LazyListScope, private val spot: Spotlight?) : LazyListScope by inner {
     val keys = ArrayList<Any?>()
 
@@ -161,13 +176,7 @@ private class KeyedScope(private val inner: LazyListScope, private val spot: Spo
     }
 }
 
-/**
- * Brings [s]'s row into view, a third of the way down below the app bar ([aim] px from the top of
- * the list), then makes it pulse twice and fade, as One UI's settings search does. [collapseRange]
- * is how far the list scrolls before the big title is gone.
- */
 private suspend fun reveal(s: Spotlight, state: LazyListState, items: ItemKeys, aim: Float, collapseRange: Float) {
-    // The screen may still be loading what it lists: give the item a moment to show up.
     val index = withTimeoutOrNull(2_000) {
         var i = items.keys.indexOf(s.target.item)
         while (i < 0) {
@@ -177,40 +186,36 @@ private suspend fun reveal(s: Spotlight, state: LazyListState, items: ItemKeys, 
         i
     } ?: return
     state.scrollToItem(index)
-    // A frame to compose the item, then up to two more for its rows to say where they are.
     repeat(3) { if (s.rowBounds == null) withFrameNanos {} }
     val row = s.rowBounds
     if (row == null) s.wholeItem = true
     val top = if (row != null) row.top - items.listTop
     else state.layoutInfo.visibleItemsInfo.firstOrNull { it.key == s.target.item }?.offset?.toFloat()
     if (top != null) state.scrollBy(top - aim)
-    // Don't leave the big title half faded: show it whole if the row still fits below it, else hide it.
     val offset = state.firstVisibleItemScrollOffset.toFloat()
-    if (state.firstVisibleItemIndex == 0 && offset > 0f && offset < collapseRange) {
+    if (collapseRange > 0f && state.firstVisibleItemIndex == 0 && offset > 0f && offset < collapseRange) {
         withFrameNanos {}
         val bottom = s.rowBounds?.let { it.bottom - items.listTop }
             ?: state.layoutInfo.visibleItemsInfo.firstOrNull { it.key == s.target.item }?.let { (it.offset + it.size).toFloat() }
         if (bottom != null && bottom + offset < state.layoutInfo.viewportSize.height * 0.9f) state.scrollBy(-offset)
         else state.scrollBy(collapseRange - offset)
     }
-    delay(250) // let the screen finish sliding in
+    delay(250)
     repeat(2) {
-        s.glow.animateTo(1f, tween(300))
-        s.glow.animateTo(0.3f, tween(350))
+        s.glow.animateTo(1f, tween(OneUiDuration.Dialog, easing = OneUiEasing.Default))
+        s.glow.animateTo(0.3f, tween(OneUiDuration.RecoilRelease, easing = OneUiEasing.Default))
     }
-    s.glow.animateTo(1f, tween(300))
-    delay(500)
-    s.glow.animateTo(0f, tween(900))
+    s.glow.animateTo(1f, tween(OneUiDuration.Dialog, easing = OneUiEasing.Default))
+    delay(400)
+    s.glow.animateTo(0f, tween(OneUiDuration.PushEnter, easing = OneUiEasing.Default))
 }
 
-/** Tints a row (drawn behind it) while it's the search result being pointed out, and reports where it is. */
 private fun Modifier.spotlight(s: Spotlight?, title: String, color: Color): Modifier {
     if (s == null || title !in s.target.rows) return this
     return onGloballyPositioned { s.rowBounds = it.boundsInRoot() }
         .drawBehind { if (!s.wholeItem) drawRect(color, alpha = 0.16f * s.glow.value) }
 }
 
-/** Tints a whole group or control (drawn over it) when its item is pointed out and no single row is. */
 private fun Modifier.itemGlow(s: Spotlight?, color: Color): Modifier {
     if (s == null) return this
     return drawWithContent {
@@ -220,8 +225,9 @@ private fun Modifier.itemGlow(s: Spotlight?, color: Color): Modifier {
 }
 
 /**
- * One UI screen: a tall header with a big centred title that scrolls away, and a compact
- * app bar whose title fades in once the header is gone.
+ * One UI 9 screen shell: full-bleed edge-to-edge scrolling content with a 34.8% hero header
+ * (auto-collapsed when window height < 480dp), progressive top/bottom blur veils, floating
+ * glass back/action pills, and a 40dp glass go-to-top button.
  */
 @Composable
 fun OneUiScreen(
@@ -230,76 +236,128 @@ fun OneUiScreen(
     @DrawableRes logo: Int? = null,
     @DrawableRes navigationIcon: Int? = null,
     onNavigate: () -> Unit = {},
+    actions: List<OneUiAction> = emptyList(),
+    showActionsInHero: Boolean = true,
     content: LazyListScope.() -> Unit,
 ) {
     val c = OneUi.colors
     val state = rememberLazyListState()
+    val scope = rememberCoroutineScope()
     val density = LocalDensity.current
     val statusTop = WindowInsets.statusBars.asPaddingValues().calculateTopPadding()
     val navBottom = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding()
-    // Opened from a search result: find its row, bring it into view and light it up.
+    val bottomInset = LocalBottomBarInset.current
+    val sharedHaze = LocalHazeState.current
+    val hazeState = sharedHaze ?: remember { HazeState() }
     val target = LocalScrollTarget.current
     val spot = remember(target) { target?.let(::Spotlight) }
     val items = remember { ItemKeys() }
 
     BoxWithConstraints(Modifier.fillMaxSize().background(c.background)) {
-        // Landscape / short windows get a smaller expanded area, like One UI does.
-        val headerHeight = if (maxWidth > maxHeight) (if (logo != null) 240.dp else 160.dp)
-        else (maxHeight * 0.38f).coerceIn(if (logo != null) 280.dp else 200.dp, 400.dp)
-        val sidePadding = max(12.dp, (maxWidth - MaxContentWidth) / 2)
+        // Rule 13 (09 §7.2): collapse hero header automatically when window height < 480dp.
+        val shortWindow = maxHeight < OneUiDimens.ShortWindowHeight
+        val heroHeight = if (shortWindow) {
+            0.dp
+        } else {
+            val fraction = if (logo != null) 0.36f else OneUiDimens.HeroFraction
+            (maxHeight * fraction).coerceIn(if (logo != null) 240.dp else 200.dp, 360.dp)
+        }
+        val sidePadding = max(OneUiDimens.PageMargin, (maxWidth - MaxContentWidth) / 2)
 
-        val collapse by remember(headerHeight) {
+        val collapse by remember(heroHeight, shortWindow) {
             derivedStateOf {
-                if (state.firstVisibleItemIndex > 0) 1f
+                if (shortWindow || state.firstVisibleItemIndex > 0) 1f
                 else {
-                    val range = with(density) { (headerHeight - CompactBarHeight - statusTop).toPx() }
+                    val range = with(density) { (heroHeight - CompactBarHeight - statusTop).toPx().coerceAtLeast(1f) }
                     (state.firstVisibleItemScrollOffset / range).coerceIn(0f, 1f)
                 }
             }
         }
+        val showGoTop by remember { derivedStateOf { state.firstVisibleItemIndex > 4 } }
 
         if (spot != null) {
             val aim = with(density) { max(statusTop + CompactBarHeight + 16.dp, maxHeight * 0.28f).toPx() }
-            val collapseRange = with(density) { (headerHeight - CompactBarHeight - statusTop).toPx() }
+            val collapseRange = with(density) { (heroHeight - CompactBarHeight - statusTop).toPx().coerceAtLeast(0f) }
             LaunchedEffect(spot) { reveal(spot, state, items, aim, collapseRange) }
         }
 
         CompositionLocalProvider(LocalSpotlight provides spot) {
             LazyColumn(
                 state = state,
-                // Shrink above the keyboard so focused fields (pairing code, password) stay visible.
                 modifier = Modifier
                     .fillMaxSize()
+                    .hazeSource(hazeState)
                     .imePadding()
                     .onGloballyPositioned { items.listTop = it.boundsInRoot().top },
-                contentPadding = PaddingValues(start = sidePadding, end = sidePadding, bottom = navBottom + 24.dp + LocalBottomBarInset.current),
+                contentPadding = PaddingValues(
+                    start = sidePadding,
+                    end = sidePadding,
+                    top = if (shortWindow) statusTop + CompactBarHeight + 4.dp else 0.dp,
+                    bottom = navBottom + if (bottomInset > 0.dp) bottomInset else 24.dp,
+                ),
             ) {
                 val list = KeyedScope(this, spot)
-                list.item(key = "__header") {
-                    Column(
-                        Modifier
-                            .fillMaxWidth()
-                            .height(headerHeight)
-                            .padding(top = statusTop + CompactBarHeight / 2, start = 24.dp, end = 24.dp)
-                            .alpha((1f - collapse * 1.6f).coerceIn(0f, 1f)),
-                        verticalArrangement = Arrangement.Center,
-                        horizontalAlignment = Alignment.CenterHorizontally,
-                    ) {
-                        if (logo != null) {
-                            androidx.compose.foundation.Image(
-                                painterResource(logo), contentDescription = null, modifier = Modifier.size(72.dp),
-                            )
-                            Spacer(Modifier.height(16.dp))
-                        }
-                        Text(
-                            title,
-                            style = MaterialTheme.typography.displaySmall,
-                            color = c.text,
-                            textAlign = TextAlign.Center,
-                        )
-                        if (subtitle != null) {
-                            Spacer(Modifier.height(10.dp))
-                            subtitle()
+                if (!shortWindow) {
+                    list.item(key = "__header") {
+                        Box(Modifier.fillMaxWidth().height(heroHeight)) {
+                            Column(
+                                Modifier
+                                    .align(Alignment.Center)
+                                    .padding(top = statusTop + CompactBarHeight * 0.75f, start = 24.dp, end = 24.dp)
+                                    .graphicsLayer {
+                                        val s = 1f - 0.35f * collapse
+                                        scaleX = s
+                                        scaleY = s
+                                        alpha = (1f - collapse * 1.6f).coerceIn(0f, 1f)
+                                    },
+                                verticalArrangement = Arrangement.Center,
+                                horizontalAlignment = Alignment.CenterHorizontally,
+                            ) {
+                                if (logo != null) {
+                                    androidx.compose.foundation.Image(
+                                        painterResource(logo),
+                                        contentDescription = null,
+                                        modifier = Modifier.size(72.dp),
+                                    )
+                                    Spacer(Modifier.height(14.dp))
+                                }
+                                Text(
+                                    title,
+                                    style = OneUi.type.hero,
+                                    color = c.text,
+                                    textAlign = TextAlign.Center,
+                                )
+                                if (subtitle != null) {
+                                    Spacer(Modifier.height(8.dp))
+                                    subtitle()
+                                }
+                            }
+                            if (actions.isNotEmpty() && showActionsInHero) {
+                                Row(
+                                    Modifier
+                                        .align(Alignment.BottomEnd)
+                                        .height(CompactBarHeight)
+                                        .padding(end = 2.dp)
+                                        .graphicsLayer { alpha = (1f - collapse * 1.4f).coerceIn(0f, 1f) },
+                                    verticalAlignment = Alignment.CenterVertically,
+                                ) {
+                                    actions.forEach { a ->
+                                        Box(
+                                            Modifier
+                                                .size(OneUiDimens.ActionSlot)
+                                                .recoilClickable(RecoilKind.Button, CircleShape, onClick = a.onClick),
+                                            contentAlignment = Alignment.Center,
+                                        ) {
+                                            Icon(
+                                                painterResource(a.icon),
+                                                contentDescription = a.label,
+                                                tint = c.text,
+                                                modifier = Modifier.size(OneUiDimens.IconSize),
+                                            )
+                                        }
+                                    }
+                                }
+                            }
                         }
                     }
                 }
@@ -308,66 +366,212 @@ fun OneUiScreen(
             }
         }
 
-        // Compact bar (always holds the navigation icon; title + background fade in on scroll).
-        Box(
+        // Progressive top & bottom edge blur veils (Rule 7).
+        // Top veil fades in as content scrolls under the status bar so the hero logo stays crisp at rest.
+        if (collapse > 0.02f || shortWindow) {
+            OneUiTopEdgeVeil(
+                hazeState,
+                Modifier
+                    .align(Alignment.TopCenter)
+                    .graphicsLayer { alpha = if (shortWindow) 1f else collapse },
+            )
+        }
+        if (bottomInset > 0.dp) {
+            OneUiBottomEdgeVeil(hazeState, Modifier.align(Alignment.BottomCenter))
+        }
+
+        // Floating compact toolbar: glass back circle + title fading in over the top veil.
+        Row(
             Modifier
+                .align(Alignment.TopStart)
                 .fillMaxWidth()
-                .background(c.background.copy(alpha = collapse))
-                .windowInsetsPadding(WindowInsets.statusBars)
-                .height(CompactBarHeight)
-                .padding(horizontal = sidePadding - 4.dp),
+                .statusBarsPadding()
+                .padding(
+                    top = OneUiDimens.TopPillTopOffset,
+                    start = OneUiDimens.TopPillEndMargin,
+                    end = if (actions.isNotEmpty()) (OneUiDimens.TopPillEndMargin + 16.dp + OneUiDimens.ActionSlot * actions.size) else OneUiDimens.TopPillEndMargin,
+                )
+                .height(OneUiDimens.TopPillHeight),
+            verticalAlignment = Alignment.CenterVertically,
         ) {
-            Row(Modifier.fillMaxSize(), verticalAlignment = Alignment.CenterVertically) {
-                if (navigationIcon != null) {
-                    OneUiIconButton(navigationIcon, "Back", onNavigate)
-                } else {
-                    Spacer(Modifier.width(16.dp))
-                }
-                Text(
-                    title,
-                    style = MaterialTheme.typography.titleLarge,
-                    color = c.text,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                    modifier = Modifier.alpha(((collapse - 0.5f) * 2f).coerceIn(0f, 1f)),
+            if (navigationIcon != null) {
+                OneUiGlassIconButton(
+                    icon = navigationIcon,
+                    contentDescription = "Back",
+                    hazeState = hazeState,
+                    onClick = onNavigate,
+                )
+                Spacer(Modifier.width(12.dp))
+            } else {
+                Spacer(Modifier.width(8.dp))
+            }
+            val titleAlpha = if (shortWindow) 1f else ((collapse - 0.55f) / 0.45f).coerceIn(0f, 1f)
+            Text(
+                title,
+                style = OneUi.type.toolbarTitle,
+                color = c.text,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.graphicsLayer { alpha = titleAlpha },
+            )
+        }
+
+        // Floating top-right glass action pill (Rule 3): 48dp tall, statusBar+10, end 12.
+        if (actions.isNotEmpty()) {
+            val pillAlpha = if (shortWindow) 1f else ((collapse - 0.7f) / 0.3f).coerceIn(0f, 1f)
+            if (pillAlpha > 0f) {
+                OneUiTopActionPill(
+                    actions = actions,
+                    hazeState = hazeState,
+                    modifier = Modifier
+                        .align(Alignment.TopEnd)
+                        .statusBarsPadding()
+                        .padding(top = OneUiDimens.TopPillTopOffset, end = OneUiDimens.TopPillEndMargin)
+                        .graphicsLayer { alpha = pillAlpha },
+                )
+            }
+        }
+
+        // Go-to-top 40dp glass circle, 8dp above the bottom bar (or safe bottom).
+        val goTopBottom = if (bottomInset > 0.dp) OneUiDimens.BottomNavHeight + OneUiDimens.BottomNavOffset + 8.dp else 16.dp
+        OneUiGoToTop(
+            visible = showGoTop,
+            hazeState = hazeState,
+            modifier = Modifier
+                .align(Alignment.BottomCenter)
+                .navigationBarsPadding()
+                .padding(bottom = goTopBottom),
+            onClick = { scope.launch { state.animateScrollToItem(0) } },
+        )
+    }
+}
+
+/** Floating 48dp glass circle icon button (e.g. Back). */
+@Composable
+fun OneUiGlassIconButton(
+    @DrawableRes icon: Int,
+    contentDescription: String,
+    hazeState: HazeState?,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val tick = rememberTick()
+    Box(
+        modifier
+            .size(OneUiDimens.TopPillHeight)
+            .oneUiGlass(hazeState, CircleShape)
+            .recoilClickable(RecoilKind.Button, CircleShape) { tick(); onClick() },
+        contentAlignment = Alignment.Center,
+    ) {
+        Icon(
+            painterResource(icon),
+            contentDescription = contentDescription,
+            tint = OneUi.colors.text,
+            modifier = Modifier.size(OneUiDimens.IconSize),
+        )
+    }
+}
+
+/** Top-right glass action pill: 48dp tall, 40dp per action + 4dp horizontal padding. */
+@Composable
+fun OneUiTopActionPill(
+    actions: List<OneUiAction>,
+    hazeState: HazeState?,
+    modifier: Modifier = Modifier,
+) {
+    val tick = rememberTick()
+    Row(
+        modifier
+            .height(OneUiDimens.TopPillHeight)
+            .oneUiGlass(hazeState, CircleShape)
+            .padding(horizontal = 4.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        actions.forEach { a ->
+            Box(
+                Modifier
+                    .size(OneUiDimens.ActionSlot)
+                    .recoilClickable(RecoilKind.Button, CircleShape) { tick(); a.onClick() },
+                contentAlignment = Alignment.Center,
+            ) {
+                Icon(
+                    painterResource(a.icon),
+                    contentDescription = a.label,
+                    tint = OneUi.colors.text,
+                    modifier = Modifier.size(OneUiDimens.IconSize),
                 )
             }
         }
     }
 }
 
-/** Grey label above a group. */
+/** Go-to-top: 40dp glass circle, fades/scales in (200ms) once [visible]. */
+@Composable
+fun OneUiGoToTop(
+    visible: Boolean,
+    hazeState: HazeState?,
+    modifier: Modifier = Modifier,
+    onClick: () -> Unit,
+) {
+    val tick = rememberTick()
+    AnimatedVisibility(
+        visible = visible,
+        modifier = modifier,
+        enter = fadeIn(tween(OneUiDuration.GoToTop, easing = OneUiEasing.Default)) +
+            scaleIn(tween(OneUiDuration.GoToTop, easing = OneUiEasing.Default), initialScale = 0.8f),
+        exit = fadeOut(tween(OneUiDuration.Short, easing = OneUiEasing.Exit)) +
+            scaleOut(tween(OneUiDuration.Short, easing = OneUiEasing.Exit), targetScale = 0.8f),
+    ) {
+        Box(
+            Modifier
+                .size(OneUiDimens.GoToTop)
+                .oneUiGlass(hazeState, CircleShape)
+                .recoilClickable(RecoilKind.Button, CircleShape) { tick(); onClick() },
+            contentAlignment = Alignment.Center,
+        ) {
+            // ONEUI-FALLBACK: keyboard_arrow_up
+            Icon(
+                painterResource(R.drawable.ic_chevron_up),
+                contentDescription = "Scroll to top",
+                tint = OneUi.colors.text,
+                modifier = Modifier.size(20.dp),
+            )
+        }
+    }
+}
+
+/** Section label above a card group: 13sp medium gray, 14dp start inset (+ 10dp page margin = 24dp). */
 fun LazyListScope.sectionHeader(text: String) {
     item(key = "h:$text") {
         Text(
             text,
-            style = MaterialTheme.typography.labelMedium,
+            style = OneUi.type.sectionLabel,
             color = OneUi.colors.textSecondary,
-            modifier = Modifier.padding(start = RowPaddingH, top = 20.dp, bottom = 8.dp),
+            modifier = Modifier.padding(start = SectionLabelStart, top = 16.dp, bottom = 8.dp),
         )
     }
 }
 
-/** Small explanatory text under a group. */
+/** Explanatory text under a card group. */
 fun LazyListScope.footnote(text: String, key: String = "f:$text") {
     item(key = key) {
         Text(
             text,
-            style = MaterialTheme.typography.bodySmall,
+            style = OneUi.type.listSecondary,
             color = OneUi.colors.textSecondary,
-            modifier = Modifier.padding(start = RowPaddingH, end = RowPaddingH, top = 10.dp),
+            modifier = Modifier.padding(start = SectionLabelStart, end = SectionLabelStart, top = 10.dp),
         )
     }
 }
 
-/** A white rounded card holding rows; put [GroupDivider]s between them. */
+/** Flat grouped card: 26dp radius, surface colour (#FCFCFF / #17171A), no shadow or border. */
 @Composable
 fun OneUiGroup(modifier: Modifier = Modifier, content: @Composable ColumnScope.() -> Unit) {
     Column(
         modifier
             .fillMaxWidth()
             .padding(top = 4.dp)
-            .clip(RoundedCornerShape(GroupRadius))
+            .clip(OneUiShapes.Card)
             .background(OneUi.colors.surface)
             .itemGlow(LocalItemSpotlight.current, OneUi.colors.primary),
         content = content,
@@ -381,19 +585,19 @@ fun groupShape(index: Int, count: Int): Shape {
     return RoundedCornerShape(topStart = top, topEnd = top, bottomStart = bottom, bottomEnd = bottom)
 }
 
-/** A hairline between rows; [start] lines it up with the text when rows have a leading icon. */
+/** Inset 0.5dp hairline divider between grouped rows. */
 @Composable
 fun GroupDivider(inset: Dp = RowPaddingH, start: Dp = inset) {
     Box(
         Modifier
             .padding(start = start, end = inset)
             .fillMaxWidth()
-            .height(1.dp)
+            .height(0.5.dp)
             .background(OneUi.colors.divider)
     )
 }
 
-/** A short, subtle tap tick for interactive controls. Honours the device's haptic settings. */
+/** Subtle tap tick honouring device haptic settings. */
 @Composable
 fun rememberTick(): () -> Unit {
     val view = LocalView.current
@@ -407,7 +611,7 @@ fun OneUiRow(
     summary: String? = null,
     titleColor: Color = OneUi.colors.text,
     summaryColor: Color = OneUi.colors.textSecondary,
-    summaryStyle: TextStyle = MaterialTheme.typography.bodyMedium,
+    summaryStyle: TextStyle = OneUi.type.listSecondary,
     enabled: Boolean = true,
     onClick: (() -> Unit)? = null,
     leading: (@Composable () -> Unit)? = null,
@@ -419,9 +623,15 @@ fun OneUiRow(
             .alpha(if (enabled) 1f else 0.4f)
             .fillMaxWidth()
             .spotlight(LocalSpotlight.current, title, OneUi.colors.primary)
-            .then(if (onClick != null) Modifier.clickable(enabled = enabled) { tick(); onClick() } else Modifier)
-            .heightIn(min = 64.dp)
-            .padding(horizontal = RowPaddingH, vertical = 14.dp),
+            .then(
+                if (onClick != null) {
+                    Modifier.recoilClickable(RecoilKind.List, RectangleShape, enabled = enabled) { tick(); onClick() }
+                } else {
+                    Modifier
+                }
+            )
+            .heightIn(min = if (summary != null) OneUiDimens.ListRowDouble else OneUiDimens.ListRowSingle)
+            .padding(horizontal = RowPaddingH, vertical = 12.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         if (leading != null) {
@@ -429,7 +639,7 @@ fun OneUiRow(
             Spacer(Modifier.width(16.dp))
         }
         Column(Modifier.weight(1f)) {
-            Text(title, style = MaterialTheme.typography.bodyLarge, color = titleColor)
+            Text(title, style = OneUi.type.listPrimary, color = titleColor)
             if (summary != null) {
                 Spacer(Modifier.height(2.dp))
                 Text(summary, style = summaryStyle, color = summaryColor)
@@ -461,12 +671,20 @@ fun OneUiSwitchRow(
     )
 }
 
-/** One UI style switch: pill track that fills with the accent, white thumb. */
+/** One UI 9 switch: capsule track filling with accent blue, #FCFCFF thumb, 250ms decelerate easing. */
 @Composable
 fun OneUiSwitch(checked: Boolean) {
     val c = OneUi.colors
-    val track by animateColorAsState(if (checked) c.primary else c.switchTrackOff, label = "track")
-    val offset by animateDpAsState(if (checked) 22.dp else 0.dp, label = "thumb")
+    val track by animateColorAsState(
+        targetValue = if (checked) c.primary else c.switchTrackOff,
+        animationSpec = tween(OneUiDuration.Switch, easing = OneUiEasing.Default),
+        label = "track",
+    )
+    val offset by animateDpAsState(
+        targetValue = if (checked) 22.dp else 0.dp,
+        animationSpec = tween(OneUiDuration.Switch, easing = OneUiEasing.Default),
+        label = "thumb",
+    )
     Box(
         Modifier
             .size(width = 50.dp, height = 28.dp)
@@ -479,11 +697,12 @@ fun OneUiSwitch(checked: Boolean) {
                 .offset { IntOffset(offset.roundToPx(), 0) }
                 .size(22.dp)
                 .clip(CircleShape)
-                .background(Color.White)
+                .background(OneUiGray.G01)
         )
     }
 }
 
+/** Capsule button with One UI 9 press recoil (scale 0.96). */
 @Composable
 fun OneUiButton(
     text: String,
@@ -497,16 +716,16 @@ fun OneUiButton(
     Box(
         modifier
             .alpha(if (enabled) 1f else 0.4f)
-            .heightIn(min = 48.dp)
+            .heightIn(min = 44.dp)
             .clip(CircleShape)
             .background(if (filled) c.primary else c.surfaceVariant)
-            .clickable(enabled = enabled) { tick(); onClick() }
-            .padding(horizontal = 24.dp, vertical = 12.dp),
+            .recoilClickable(RecoilKind.Button, CircleShape, enabled = enabled) { tick(); onClick() }
+            .padding(horizontal = 22.dp, vertical = 11.dp),
         contentAlignment = Alignment.Center,
     ) {
         Text(
             text,
-            style = MaterialTheme.typography.labelLarge,
+            style = OneUi.type.button,
             color = if (filled) c.onPrimary else c.text,
         )
     }
@@ -524,14 +743,14 @@ fun OneUiIconButton(
         Modifier
             .size(48.dp)
             .clip(CircleShape)
-            .clickable { tick(); onClick() },
+            .recoilClickable(RecoilKind.Button, CircleShape) { tick(); onClick() },
         contentAlignment = Alignment.Center,
     ) {
-        Icon(painterResource(icon), contentDescription, tint = tint, modifier = Modifier.size(24.dp))
+        Icon(painterResource(icon), contentDescription, tint = tint, modifier = Modifier.size(OneUiDimens.IconSize))
     }
 }
 
-/** Rounded pill search box, as at the top of One UI lists. The keyboard's search key just closes the keyboard. */
+/** Capsule search field (46dp). */
 @Composable
 fun OneUiSearchField(
     value: String,
@@ -548,21 +767,21 @@ fun OneUiSearchField(
             .padding(vertical = 4.dp)
             .clip(CircleShape)
             .background(c.surface)
-            .padding(horizontal = 18.dp)
-            .height(52.dp),
+            .padding(horizontal = 16.dp)
+            .height(OneUiDimens.InputPillHeight),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        Icon(painterResource(R.drawable.ic_search), null, tint = c.textSecondary, modifier = Modifier.size(22.dp))
-        Spacer(Modifier.width(12.dp))
+        Icon(painterResource(R.drawable.ic_search), null, tint = c.textSecondary, modifier = Modifier.size(20.dp))
+        Spacer(Modifier.width(10.dp))
         Box(Modifier.weight(1f)) {
             if (value.isEmpty()) {
-                Text(placeholder, style = MaterialTheme.typography.bodyLarge, color = c.textSecondary)
+                Text(placeholder, style = OneUi.type.listPrimary, color = c.textSecondary)
             }
             BasicTextField(
                 value = value,
                 onValueChange = onValueChange,
                 singleLine = true,
-                textStyle = MaterialTheme.typography.bodyLarge.copy(color = c.text),
+                textStyle = OneUi.type.listPrimary.copy(color = c.text),
                 cursorBrush = SolidColor(c.primary),
                 keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
                 keyboardActions = KeyboardActions(onSearch = { keyboard?.hide() }),
@@ -572,15 +791,25 @@ fun OneUiSearchField(
             )
         }
         if (value.isNotEmpty()) {
-            Icon(
-                painterResource(R.drawable.ic_close), "Clear", tint = c.textSecondary,
-                modifier = Modifier.size(22.dp).clip(CircleShape).clickable { onValueChange("") },
-            )
+            Box(
+                Modifier
+                    .size(32.dp)
+                    .clip(CircleShape)
+                    .recoilClickable(RecoilKind.Button, CircleShape) { onValueChange("") },
+                contentAlignment = Alignment.Center,
+            ) {
+                Icon(
+                    painterResource(R.drawable.ic_close),
+                    contentDescription = "Clear",
+                    tint = c.textSecondary,
+                    modifier = Modifier.size(20.dp),
+                )
+            }
         }
     }
 }
 
-/** Looks like [OneUiSearchField] but opens a search page when tapped, as at the top of One UI's Settings. */
+/** Capsule search entry link with One UI 9 recoil. */
 @Composable
 fun OneUiSearchLink(placeholder: String, onClick: () -> Unit, modifier: Modifier = Modifier) {
     val c = OneUi.colors
@@ -591,20 +820,20 @@ fun OneUiSearchLink(placeholder: String, onClick: () -> Unit, modifier: Modifier
             .padding(vertical = 4.dp)
             .clip(CircleShape)
             .background(c.surface)
-            .clickable { tick(); onClick() }
-            .padding(horizontal = 18.dp)
-            .height(52.dp),
+            .recoilClickable(RecoilKind.Button, CircleShape) { tick(); onClick() }
+            .padding(horizontal = 16.dp)
+            .height(OneUiDimens.InputPillHeight),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        Icon(painterResource(R.drawable.ic_search), null, tint = c.textSecondary, modifier = Modifier.size(22.dp))
-        Spacer(Modifier.width(12.dp))
-        Text(placeholder, style = MaterialTheme.typography.bodyLarge, color = c.textSecondary)
+        Icon(painterResource(R.drawable.ic_search), null, tint = c.textSecondary, modifier = Modifier.size(20.dp))
+        Spacer(Modifier.width(10.dp))
+        Text(placeholder, style = OneUi.type.listPrimary, color = c.textSecondary)
     }
 }
 
 /**
- * A search page: a back arrow and the search field pinned at the top, the results scrolling below.
- * Opens with the keyboard up, but not when coming back to the results; scrolling them puts it away.
+ * Search page: floating glass back button and capsule search field over a progressive top veil,
+ * results scrolling underneath.
  */
 @Composable
 fun OneUiSearchScreen(
@@ -618,6 +847,8 @@ fun OneUiSearchScreen(
     val focus = remember { FocusRequester() }
     val keyboard = LocalSoftwareKeyboardController.current
     val state = rememberLazyListState()
+    val hazeState = remember { HazeState() }
+    val statusTop = WindowInsets.statusBars.asPaddingValues().calculateTopPadding()
     val navBottom = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding()
     var opened by rememberSaveable { mutableStateOf(false) }
     LaunchedEffect(Unit) {
@@ -629,25 +860,39 @@ fun OneUiSearchScreen(
     LaunchedEffect(state.isScrollInProgress) { if (state.isScrollInProgress) keyboard?.hide() }
 
     BoxWithConstraints(Modifier.fillMaxSize().background(c.background)) {
-        val sidePadding = max(12.dp, (maxWidth - MaxContentWidth) / 2)
-        Column(Modifier.fillMaxSize()) {
-            Row(
-                Modifier
-                    .fillMaxWidth()
-                    .windowInsetsPadding(WindowInsets.statusBars)
-                    .padding(start = sidePadding - 4.dp, end = sidePadding, top = 8.dp, bottom = 4.dp),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                OneUiIconButton(R.drawable.ic_back, "Back", onBack)
-                Spacer(Modifier.width(4.dp))
-                OneUiSearchField(query, onQueryChange, placeholder, Modifier.weight(1f), focusRequester = focus)
-            }
-            LazyColumn(
-                state = state,
-                modifier = Modifier.fillMaxSize().imePadding(),
-                contentPadding = PaddingValues(start = sidePadding, end = sidePadding, top = 4.dp, bottom = navBottom + 24.dp),
-                content = content,
-            )
+        val sidePadding = max(OneUiDimens.PageMargin, (maxWidth - MaxContentWidth) / 2)
+        LazyColumn(
+            state = state,
+            modifier = Modifier
+                .fillMaxSize()
+                .hazeSource(hazeState)
+                .imePadding(),
+            contentPadding = PaddingValues(
+                start = sidePadding,
+                end = sidePadding,
+                top = statusTop + OneUiDimens.ToolbarHeight + 10.dp,
+                bottom = navBottom + 24.dp,
+            ),
+            content = content,
+        )
+
+        OneUiTopEdgeVeil(hazeState, Modifier.align(Alignment.TopCenter))
+
+        Row(
+            Modifier
+                .align(Alignment.TopCenter)
+                .fillMaxWidth()
+                .statusBarsPadding()
+                .padding(
+                    start = OneUiDimens.TopPillEndMargin,
+                    end = OneUiDimens.TopPillEndMargin,
+                    top = OneUiDimens.TopPillTopOffset,
+                ),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            OneUiGlassIconButton(R.drawable.ic_back, "Back", hazeState, onBack)
+            Spacer(Modifier.width(8.dp))
+            OneUiSearchField(query, onQueryChange, placeholder, Modifier.weight(1f), focusRequester = focus)
         }
     }
 }
@@ -659,7 +904,7 @@ fun OneUiTextField(
     onValueChange: (String) -> Unit,
     placeholder: String,
     modifier: Modifier = Modifier,
-    textStyle: TextStyle = MaterialTheme.typography.bodyLarge,
+    textStyle: TextStyle = OneUi.type.listPrimary,
     keyboardOptions: KeyboardOptions = KeyboardOptions.Default,
     visualTransformation: VisualTransformation = VisualTransformation.None,
     trailing: (@Composable () -> Unit)? = null,
@@ -670,7 +915,7 @@ fun OneUiTextField(
     Row(
         modifier
             .fillMaxWidth()
-            .clip(RoundedCornerShape(16.dp))
+            .clip(OneUiShapes.TileSmall)
             .background(c.surfaceVariant)
             .padding(start = 16.dp, end = 4.dp)
             .heightIn(min = 52.dp),
@@ -701,24 +946,24 @@ fun StatusDot(color: Color, size: Dp = 10.dp) {
     Box(Modifier.size(size).clip(CircleShape).background(color))
 }
 
-/** Bold accent text action, e.g. "Paste" inside a field. */
+/** Accent text action, e.g. "Paste" inside a field. */
 @Composable
 fun OneUiTextAction(text: String, onClick: () -> Unit) {
     val tick = rememberTick()
     Text(
         text,
-        style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.Bold, fontSize = 15.sp),
+        style = OneUi.type.button,
         color = OneUi.colors.primary,
         modifier = Modifier
             .clip(CircleShape)
-            .clickable { tick(); onClick() }
+            .recoilClickable(RecoilKind.Button, CircleShape) { tick(); onClick() }
             .padding(horizontal = 14.dp, vertical = 10.dp),
     )
 }
 
 /**
- * One UI dialog: a rounded card floating near the bottom of the screen (easy to reach with a
- * thumb), bold title, and equal-width text buttons separated by a thin divider.
+ * One UI 9 dialog: 26dp rounded card floating near the bottom on compact windows (thumb zone),
+ * centred on ≥600dp windows, equal-width capsule text actions with recoil.
  */
 @Composable
 fun OneUiDialog(
@@ -734,9 +979,8 @@ fun OneUiDialog(
         onDismissRequest = onDismiss,
         properties = androidx.compose.ui.window.DialogProperties(usePlatformDefaultWidth = false),
     ) {
-        // Bottom-anchored on phones, centred on tablets — as One UI does.
         val wide = with(LocalDensity.current) {
-            androidx.compose.ui.platform.LocalWindowInfo.current.containerSize.width.toDp() > 600.dp
+            androidx.compose.ui.platform.LocalWindowInfo.current.containerSize.width.toDp() >= 600.dp
         }
         Box(
             Modifier
@@ -749,20 +993,23 @@ fun OneUiDialog(
                 Modifier
                     .fillMaxWidth()
                     .widthIn(max = 560.dp)
-                    .clip(RoundedCornerShape(GroupRadius))
+                    .clip(OneUiShapes.Card)
                     .background(c.surface)
                     .padding(top = 24.dp, bottom = 8.dp),
             ) {
                 Text(
                     title,
-                    style = MaterialTheme.typography.titleLarge,
+                    style = OneUi.type.toolbarTitle,
                     color = c.text,
                     modifier = Modifier.padding(horizontal = 24.dp),
                 )
                 Spacer(Modifier.height(12.dp))
                 Column(Modifier.padding(horizontal = 24.dp), content = content)
                 Spacer(Modifier.height(12.dp))
-                Row(Modifier.fillMaxWidth().height(52.dp).padding(horizontal = 12.dp), verticalAlignment = Alignment.CenterVertically) {
+                Row(
+                    Modifier.fillMaxWidth().height(52.dp).padding(horizontal = 12.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
                     DialogButton(dismissText, Modifier.weight(1f), onDismiss)
                     Box(Modifier.width(1.dp).height(20.dp).background(c.divider))
                     DialogButton(confirmText, Modifier.weight(1f), onConfirm)
@@ -774,39 +1021,44 @@ fun OneUiDialog(
 
 @Composable
 private fun DialogButton(text: String, modifier: Modifier, onClick: () -> Unit) {
+    val tick = rememberTick()
     Box(
         modifier
             .fillMaxHeight()
-            .clip(RoundedCornerShape(16.dp))
-            .clickable(onClick = onClick),
+            .clip(CircleShape)
+            .recoilClickable(RecoilKind.Button, CircleShape) { tick(); onClick() },
         contentAlignment = Alignment.Center,
     ) {
-        Text(text, style = MaterialTheme.typography.labelLarge, color = OneUi.colors.primary)
+        Text(text, style = OneUi.type.button, color = OneUi.colors.primary)
     }
 }
 
-/** One UI checkbox row: rounded square that fills with the accent and shows a tick. */
+/** One UI checkbox row: 8dp rounded square that fills with the accent and shows a tick. */
 @Composable
 fun OneUiCheckboxRow(text: String, checked: Boolean, onCheckedChange: (Boolean) -> Unit) {
     val c = OneUi.colors
     val tick = rememberTick()
-    val fill by animateColorAsState(if (checked) c.primary else Color.Transparent, label = "check")
+    val fill by animateColorAsState(
+        targetValue = if (checked) c.primary else Color.Transparent,
+        animationSpec = tween(OneUiDuration.Short, easing = OneUiEasing.Default),
+        label = "check",
+    )
     Row(
         Modifier
             .fillMaxWidth()
-            .clip(RoundedCornerShape(12.dp))
-            .clickable { tick(); onCheckedChange(!checked) }
+            .clip(OneUiShapes.Thumb)
+            .recoilClickable(RecoilKind.List, OneUiShapes.Thumb) { tick(); onCheckedChange(!checked) }
             .padding(vertical = 10.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         Box(
             Modifier
                 .size(22.dp)
-                .clip(RoundedCornerShape(7.dp))
+                .clip(OneUiShapes.Mini)
                 .background(fill)
                 .then(
                     if (checked) Modifier
-                    else Modifier.border(2.dp, c.switchTrackOff, RoundedCornerShape(7.dp))
+                    else Modifier.border(2.dp, c.switchTrackOff, OneUiShapes.Mini)
                 ),
             contentAlignment = Alignment.Center,
         ) {
@@ -815,107 +1067,209 @@ fun OneUiCheckboxRow(text: String, checked: Boolean, onCheckedChange: (Boolean) 
             }
         }
         Spacer(Modifier.width(14.dp))
-        Text(text, style = MaterialTheme.typography.bodyLarge, color = c.text)
+        Text(text, style = OneUi.type.listPrimary, color = c.text)
     }
 }
 
-/** A top-level tab; [selectedIcon] (a filled variant, if there is one) replaces [icon] while selected. */
-data class OneUiTab(val key: String, val label: String, @DrawableRes val icon: Int, @DrawableRes val selectedIcon: Int = icon)
+/** A top-level tab; [selectedIcon] (filled variant if available) replaces [icon] while selected. */
+data class OneUiTab(
+    val key: String,
+    val label: String,
+    @DrawableRes val icon: Int,
+    @DrawableRes val selectedIcon: Int = icon,
+)
 
 /**
- * One UI bottom navigation: a floating pill holding the top-level tabs; the selected tab sits in
- * its own tinted pill.
+ * One UI 9 floating bottom navigation capsule (Rule 2):
+ * 56dp tall, 8dp above safe bottom, max 430dp, 4dp inner padding (2dp with ≥5 items),
+ * frosted glass, inner 48dp selected capsule with jump+pulse (no sliding indicator),
+ * 24dp icon + 10sp label (bold when selected).
  */
 @Composable
-fun OneUiBottomBar(tabs: List<OneUiTab>, selected: String, onSelect: (String) -> Unit, modifier: Modifier = Modifier) {
+fun OneUiBottomBar(
+    tabs: List<OneUiTab>,
+    selected: String,
+    onSelect: (String) -> Unit,
+    modifier: Modifier = Modifier,
+) {
     val c = OneUi.colors
     val tick = rememberTick()
-    // Content scrolling underneath fades into the canvas, so the bar never sits on top of a card.
-    Box(
-        modifier
-            .fillMaxWidth()
-            .background(Brush.verticalGradient(listOf(c.background.copy(alpha = 0f), c.background.copy(alpha = 0.92f), c.background)))
-            .windowInsetsPadding(WindowInsets.navigationBars)
-            .padding(top = 28.dp, bottom = 14.dp),
-        contentAlignment = Alignment.Center,
-    ) {
-    Row(
-        Modifier
-            .shadow(12.dp, CircleShape, ambientColor = Color.Black.copy(alpha = 0.25f), spotColor = Color.Black.copy(alpha = 0.25f))
-            .clip(CircleShape)
-            // A step lighter than the cards (they're the same colour in light mode), plus a hairline edge.
-            .background(if (c.background == Color.Black) c.surfaceVariant else c.surface)
-            .border(1.dp, c.divider, CircleShape)
-            .padding(6.dp),
-        horizontalArrangement = Arrangement.spacedBy(4.dp),
-        verticalAlignment = Alignment.CenterVertically,
-    ) {
-        tabs.forEach { tab ->
-            val isSelected = tab.key == selected
-            val pill by animateColorAsState(if (isSelected) c.primary.copy(alpha = 0.14f) else Color.Transparent, label = "tab")
-            val tint by animateColorAsState(if (isSelected) c.primary else c.textSecondary, label = "tabTint")
-            Row(
-                Modifier
-                    .clip(CircleShape)
-                    .background(pill)
-                    .clickable { if (tab.key != selected) tick(); onSelect(tab.key) }
-                    .heightIn(min = 52.dp)
-                    // Tighten as tabs are added so five still fit a narrow phone in one pill.
-                    .padding(horizontal = when { tabs.size > 4 -> 15.dp; tabs.size > 3 -> 22.dp; else -> 30.dp }),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                Icon(painterResource(if (isSelected) tab.selectedIcon else tab.icon), tab.label, tint = tint, modifier = Modifier.size(24.dp))
-            }
-        }
-    }
-}
-}
+    val hazeState = LocalHazeState.current
+    val pad = if (tabs.size >= 5) 2.dp else OneUiDimens.BottomNavPadding
+    val itemWidth = when {
+        tabs.size >= 5 -> 64.dp
+        tabs.size == 4 -> 72.dp
+        else -> OneUiDimens.BottomNavItemTypical
+    }.coerceIn(OneUiDimens.BottomNavItemMin, OneUiDimens.BottomNavItemMax)
 
-/**
- * The bottom pill turned on its side for wide screens (tablets, foldables, desktop/DeX): a floating
- * vertical pill of the top-level tabs, centred against the leading edge, selected tab in its own pill.
- */
-@Composable
-fun OneUiNavRail(tabs: List<OneUiTab>, selected: String, onSelect: (String) -> Unit, modifier: Modifier = Modifier) {
-    val c = OneUi.colors
-    val tick = rememberTick()
     Box(
         modifier
-            .fillMaxHeight()
-            .windowInsetsPadding(WindowInsets.systemBars)
-            .padding(start = 16.dp, end = 8.dp),
+            .navigationBarsPadding()
+            .padding(bottom = OneUiDimens.BottomNavOffset),
         contentAlignment = Alignment.Center,
     ) {
-        Column(
+        Row(
             Modifier
-                .shadow(12.dp, CircleShape, ambientColor = Color.Black.copy(alpha = 0.25f), spotColor = Color.Black.copy(alpha = 0.25f))
-                .clip(CircleShape)
-                .background(if (c.background == Color.Black) c.surfaceVariant else c.surface)
-                .border(1.dp, c.divider, CircleShape)
-                .padding(6.dp),
-            verticalArrangement = Arrangement.spacedBy(4.dp),
-            horizontalAlignment = Alignment.CenterHorizontally,
+                .widthIn(max = OneUiDimens.BottomNavMaxWidth)
+                .height(OneUiDimens.BottomNavHeight)
+                .oneUiGlass(hazeState, CircleShape)
+                .padding(horizontal = pad),
+            verticalAlignment = Alignment.CenterVertically,
         ) {
             tabs.forEach { tab ->
                 val isSelected = tab.key == selected
-                val pill by animateColorAsState(if (isSelected) c.primary.copy(alpha = 0.14f) else Color.Transparent, label = "rail")
-                val tint by animateColorAsState(if (isSelected) c.primary else c.textSecondary, label = "railTint")
+                val pulse = remember { Animatable(0f) }
+                LaunchedEffect(isSelected) {
+                    if (isSelected) {
+                        pulse.snapTo(1f)
+                        pulse.animateTo(0f, tween(OneUiDuration.RecoilRelease, easing = OneUiEasing.Default))
+                    }
+                }
                 Box(
                     Modifier
-                        .clip(CircleShape)
-                        .background(pill)
-                        .clickable { if (tab.key != selected) tick(); onSelect(tab.key) }
-                        .size(56.dp),
+                        .width(itemWidth)
+                        .height(OneUiDimens.BottomNavHeight)
+                        .padding(vertical = OneUiDimens.SelectedInset)
+                        .recoilClickable(RecoilKind.Button, CircleShape, role = Role.Tab) {
+                            if (!isSelected) tick()
+                            onSelect(tab.key)
+                        },
                     contentAlignment = Alignment.Center,
                 ) {
-                    Icon(painterResource(if (isSelected) tab.selectedIcon else tab.icon), tab.label, tint = tint, modifier = Modifier.size(24.dp))
+                    if (isSelected) {
+                        Box(
+                            Modifier
+                                .fillMaxSize()
+                                .graphicsLayer {
+                                    val s = 1f - 0.04f * pulse.value
+                                    scaleX = s
+                                    scaleY = s
+                                }
+                                .background(
+                                    c.selectedCapsule.copy(alpha = (c.selectedCapsule.alpha * (1f + 1.6f * pulse.value)).coerceAtMost(0.55f)),
+                                    CircleShape,
+                                )
+                        )
+                    }
+                    Column(
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        verticalArrangement = Arrangement.Center,
+                    ) {
+                        Icon(
+                            painterResource(if (isSelected) tab.selectedIcon else tab.icon),
+                            contentDescription = tab.label,
+                            tint = c.text,
+                            modifier = Modifier.size(OneUiDimens.IconSize),
+                        )
+                        Spacer(Modifier.height(2.dp))
+                        Text(
+                            tab.label,
+                            style = OneUi.type.navLabel.copy(fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Normal),
+                            color = c.text,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    }
                 }
             }
         }
     }
 }
 
-/** One UI segmented tabs: a rounded track with the selected option in its own raised pill. */
+/**
+ * One UI 9 left navigation drawer / rail for ≥600dp windows (Rule 12 / 09 §2):
+ * Page background (no border), collapsible between 280dp drawer and 72dp rail via ☰,
+ * 48dp tall rows with 16dp rounded-rect selection fill and 8dp inset.
+ */
+@Composable
+fun OneUiNavRail(
+    tabs: List<OneUiTab>,
+    selected: String,
+    onSelect: (String) -> Unit,
+    modifier: Modifier = Modifier,
+    expandedDefault: Boolean = true,
+) {
+    val c = OneUi.colors
+    val tick = rememberTick()
+    var expanded by rememberSaveable(expandedDefault) { mutableStateOf(expandedDefault) }
+    val width by animateDpAsState(
+        targetValue = if (expanded) OneUiDimens.DrawerWidth else OneUiDimens.RailWidth,
+        animationSpec = tween(OneUiDuration.Default, easing = OneUiEasing.Default),
+        label = "drawerWidth",
+    )
+
+    Column(
+        modifier
+            .fillMaxHeight()
+            .width(width)
+            .background(c.background)
+            .windowInsetsPadding(WindowInsets.systemBars)
+            .padding(horizontal = 8.dp, vertical = 10.dp),
+    ) {
+        // Top row: ☰ collapse/expand toggle.
+        Box(
+            Modifier
+                .size(48.dp)
+                .clip(CircleShape)
+                .recoilClickable(RecoilKind.Button, CircleShape) { tick(); expanded = !expanded },
+            contentAlignment = Alignment.Center,
+        ) {
+            // ONEUI-FALLBACK: menu
+            Icon(
+                painterResource(R.drawable.ic_menu),
+                contentDescription = if (expanded) "Collapse navigation" else "Expand navigation",
+                tint = c.text,
+                modifier = Modifier.size(OneUiDimens.IconSize),
+            )
+        }
+        Spacer(Modifier.height(12.dp))
+        tabs.forEach { tab ->
+            val isSelected = tab.key == selected
+            val fill by animateColorAsState(
+                targetValue = if (isSelected) c.selectedCapsule else Color.Transparent,
+                animationSpec = tween(OneUiDuration.Short, easing = OneUiEasing.Default),
+                label = "drawerItem",
+            )
+            Row(
+                Modifier
+                    .fillMaxWidth()
+                    .height(48.dp)
+                    .clip(OneUiShapes.TileSmall)
+                    .background(fill)
+                    .recoilClickable(RecoilKind.List, OneUiShapes.TileSmall, role = Role.Tab) {
+                        if (!isSelected) tick()
+                        onSelect(tab.key)
+                    }
+                    .padding(horizontal = 16.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = if (expanded) Arrangement.Start else Arrangement.Center,
+            ) {
+                Icon(
+                    painterResource(if (isSelected) tab.selectedIcon else tab.icon),
+                    contentDescription = tab.label,
+                    tint = c.text,
+                    modifier = Modifier.size(OneUiDimens.IconSize),
+                )
+                if (expanded) {
+                    Spacer(Modifier.width(16.dp))
+                    Text(
+                        tab.label,
+                        style = OneUi.type.listPrimary.copy(
+                            fontSize = 16.sp,
+                            fontWeight = if (isSelected) FontWeight.SemiBold else FontWeight.Normal,
+                        ),
+                        color = c.text,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
+            }
+            Spacer(Modifier.height(4.dp))
+        }
+    }
+}
+
+/** One UI segmented tabs: capsule track with the selected option in its own raised pill. */
 @Composable
 fun OneUiSegmented(options: List<String>, selected: Int, onSelect: (Int) -> Unit, modifier: Modifier = Modifier) {
     val c = OneUi.colors
@@ -931,17 +1285,24 @@ fun OneUiSegmented(options: List<String>, selected: Int, onSelect: (Int) -> Unit
     ) {
         options.forEachIndexed { i, label ->
             val isSelected = i == selected
-            val pill by animateColorAsState(if (isSelected) c.surface else Color.Transparent, label = "segment")
+            val pill by animateColorAsState(
+                targetValue = if (isSelected) c.surface else Color.Transparent,
+                animationSpec = tween(OneUiDuration.Default, easing = OneUiEasing.Default),
+                label = "segment",
+            )
             Box(
                 Modifier
                     .weight(1f)
                     .clip(CircleShape)
                     .background(pill)
-                    .clickable { if (i != selected) tick(); onSelect(i) }
+                    .recoilClickable(RecoilKind.Button, CircleShape, role = Role.Tab) {
+                        if (!isSelected) tick()
+                        onSelect(i)
+                    }
                     .heightIn(min = 40.dp),
                 contentAlignment = Alignment.Center,
             ) {
-                Text(label, style = MaterialTheme.typography.labelLarge, color = if (isSelected) c.text else c.textSecondary)
+                Text(label, style = OneUi.type.button, color = if (isSelected) c.text else c.textSecondary)
             }
         }
     }
@@ -961,11 +1322,11 @@ fun OneUiProgressRow(title: String, value: String, fraction: Float, summary: Str
         Modifier
             .fillMaxWidth()
             .spotlight(LocalSpotlight.current, title, c.primary)
-            .padding(horizontal = RowPaddingH, vertical = 16.dp)
+            .padding(horizontal = RowPaddingH, vertical = 14.dp)
     ) {
         Row(verticalAlignment = Alignment.CenterVertically) {
-            Text(title, style = MaterialTheme.typography.bodyLarge, color = c.text, modifier = Modifier.weight(1f))
-            Text(value, style = MaterialTheme.typography.bodyMedium, color = c.textSecondary)
+            Text(title, style = OneUi.type.listPrimary, color = c.text, modifier = Modifier.weight(1f))
+            Text(value, style = OneUi.type.listSecondary, color = c.primary)
         }
         Spacer(Modifier.height(10.dp))
         Box(
@@ -975,12 +1336,11 @@ fun OneUiProgressRow(title: String, value: String, fraction: Float, summary: Str
                 .clip(CircleShape)
                 .background(c.switchTrackOff.copy(alpha = 0.5f))
         ) {
-            // Always show a sliver so a tiny usage still reads as "some".
             if (f > 0f) Box(Modifier.fillMaxWidth(maxOf(f, 0.01f)).fillMaxHeight().clip(CircleShape).background(fill))
         }
         if (summary != null) {
             Spacer(Modifier.height(8.dp))
-            Text(summary, style = MaterialTheme.typography.bodySmall, color = c.textSecondary)
+            Text(summary, style = OneUi.type.listSecondary, color = c.textSecondary)
         }
     }
 }

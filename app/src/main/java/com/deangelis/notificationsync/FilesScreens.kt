@@ -12,7 +12,12 @@ import android.webkit.MimeTypeMap
 import android.widget.Toast
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.ui.draw.clip
+import com.deangelis.notificationsync.ui.groupShape
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -247,27 +252,37 @@ private fun BrowserScreen(session: FileShare.Session, onBack: () -> Unit) {
         }
 
         sectionHeader(if (path.isEmpty()) "Storage" else "Contents")
-        item(key = "list-$path-$refresh") {
-            OneUiGroup {
-                when {
-                    loading -> OneUiRow(title = "Loading…", leading = { StatusDot(c.textSecondary) })
-                    path.isEmpty() -> {
-                        if (roots.isEmpty()) OneUiRow(title = "Nothing to show")
-                        roots.forEachIndexed { i, r ->
-                            if (i > 0) GroupDivider(start = 24.dp)
-                            OneUiRow(title = r.name, summary = "Volume", onClick = { enter(r.id) }, trailing = { Chevron() })
-                        }
-                    }
-                    entries.isEmpty() -> OneUiRow(title = "Empty folder")
-                    else -> entries.sortedWith(compareBy({ !it.dir }, { it.name.lowercase() })).forEachIndexed { i, e ->
+        when {
+            loading -> item(key = "loading-$path-$refresh") {
+                OneUiGroup { OneUiRow(title = "Loading…", leading = { StatusDot(c.textSecondary) }) }
+            }
+            path.isEmpty() -> item(key = "roots-$refresh") {
+                OneUiGroup {
+                    if (roots.isEmpty()) OneUiRow(title = "Nothing to show")
+                    roots.forEachIndexed { i, r ->
                         if (i > 0) GroupDivider(start = 24.dp)
+                        OneUiRow(title = r.name, summary = "Volume", onClick = { enter(r.id) }, trailing = { Chevron() })
+                    }
+                }
+            }
+            entries.isEmpty() -> item(key = "empty-$path-$refresh") {
+                OneUiGroup { OneUiRow(title = "Empty folder") }
+            }
+            else -> {
+                val sorted = entries.sortedWith(compareBy({ !it.dir }, { it.name.lowercase() }))
+                itemsIndexed(sorted, key = { _, e -> "$path/${e.name}" }) { i, e ->
+                    Column(
+                        Modifier
+                            .clip(groupShape(i, sorted.size))
+                            .background(c.surface)
+                    ) {
+                        if (i > 0) GroupDivider(start = 16.dp)
                         OneUiRow(
                             title = e.name,
                             summary = if (e.dir) "Folder" else formatSize(e.size),
                             onClick = { if (e.dir) enter(e.name) else selected = e },
                             trailing = {
-                                if (e.dir) Chevron()
-                                else OneUiTextAction("⋯") { selected = e }
+                                if (!e.dir) OneUiTextAction("⋯") { selected = e }
                             },
                         )
                     }
@@ -341,22 +356,23 @@ internal fun FilesSettingsScreen(tick: Int, onBack: () -> Unit) {
                 )
                 if (share) {
                     GroupDivider()
+                    val openAllFilesAccess: () -> Unit = {
+                        runCatching {
+                            ctx.startActivity(
+                                android.content.Intent(
+                                    Settings.ACTION_MANAGE_APP_ALL_FILES_ACCESS_PERMISSION,
+                                    "package:${ctx.packageName}".toUri(),
+                                ),
+                            )
+                        }
+                    }
                     OneUiRow(
                         title = "All files access",
                         summary = if (access) "Granted · Android still hides app-private folders"
                         else "Needed to share files. Android still blocks Android/data and Android/obb.",
                         summaryColor = if (access) c.textSecondary else c.primary,
-                        onClick = {
-                            runCatching {
-                                ctx.startActivity(
-                                    android.content.Intent(
-                                        Settings.ACTION_MANAGE_APP_ALL_FILES_ACCESS_PERMISSION,
-                                        "package:${ctx.packageName}".toUri(),
-                                    ),
-                                )
-                            }
-                        },
-                        trailing = { if (!access) OneUiTextAction("Grant") {} },
+                        onClick = openAllFilesAccess,
+                        trailing = { if (!access) OneUiTextAction("Grant", onClick = openAllFilesAccess) },
                     )
                 }
             }

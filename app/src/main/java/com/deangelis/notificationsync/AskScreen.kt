@@ -9,7 +9,10 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.shape.CircleShape
+import com.deangelis.notificationsync.ui.RecoilKind
+import com.deangelis.notificationsync.ui.recoilClickable
+import com.deangelis.notificationsync.ui.theme.OneUiShapes
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.text.selection.SelectionContainer
@@ -113,8 +116,8 @@ internal fun AskScreen(onBack: () -> Unit) {
                     keyboardActions = KeyboardActions(onSend = { send() }),
                     trailing = {
                         Box(
-                            Modifier.size(44.dp).clip(RoundedCornerShape(22.dp))
-                                .clickable(enabled = !busy && question.isNotBlank()) { send() },
+                            Modifier.size(44.dp).clip(CircleShape)
+                                .recoilClickable(RecoilKind.Button, CircleShape, enabled = !busy && question.isNotBlank()) { send() },
                             contentAlignment = Alignment.Center,
                         ) {
                             Icon(
@@ -150,8 +153,8 @@ private fun Bubble(text: String) {
             Text(
                 text,
                 style = MaterialTheme.typography.bodyLarge,
-                color = Color.White,
-                modifier = Modifier.clip(RoundedCornerShape(20.dp)).background(c.primary).padding(horizontal = 16.dp, vertical = 10.dp),
+                color = c.onPrimary,
+                modifier = Modifier.clip(OneUiShapes.TileSmall).background(c.primary).padding(horizontal = 16.dp, vertical = 10.dp),
             )
         }
     }

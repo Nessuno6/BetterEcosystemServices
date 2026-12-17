@@ -163,10 +163,12 @@ class AppCastService : Service() {
         try {
             val (w, h, dpi) = pickSize()
             width = w; height = h
+            val pkg = session.pkg
+            require(pkg.matches(Regex("^[a-zA-Z0-9._]+$"))) { "invalid package name" }
             val apk = applicationInfo.sourceDir
             // "-": talk over the helper's stdin/stdout. A socket of our own would need the helper to
             // connect to it, which SELinux allows root but refuses the ADB shell (Shizuku).
-            val cmd = "CLASSPATH=$apk app_process / com.deangelis.notificationsync.CastServer $w $h $dpi ${session.pkg} -"
+            val cmd = "CLASSPATH='${apk.replace("'", "'\\''")}' app_process / com.deangelis.notificationsync.CastServer $w $h $dpi $pkg -"
             Log.i(TAG, "launching helper: $w x $h")
             val p = Privileged.process(this, cmd) ?: throw IllegalStateException("no root or Shizuku")
             helper = p
