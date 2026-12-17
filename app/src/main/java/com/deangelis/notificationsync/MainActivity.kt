@@ -325,14 +325,18 @@ private fun App(tick: Int) {
     val moveProgress = remember { Animatable(0f) }
     val gesture = remember { Animatable(0f) }
     var edge by remember { mutableIntStateOf(BackEventCompat.EDGE_LEFT) }
+    var touchYStart by remember { mutableStateOf<Float?>(null) }
+    val gestureShiftY = remember { Animatable(0f) }
     val navScope = rememberCoroutineScope()
     var moveJob by remember { mutableStateOf<Job?>(null) }
 
     fun finish(m: Move, durationMs: Int) {
-        moveJob = navScope.launch {
+        moveJob = navScope.launch(start = CoroutineStart.UNDISPATCHED) {
             moveProgress.animateTo(1f, tween(durationMs, easing = OneUiEasing.Default))
             if (move == m) move = null
             gesture.snapTo(0f)
+            gestureShiftY.snapTo(0f)
+            touchYStart = null
         }
     }
 
@@ -366,6 +370,8 @@ private fun App(tick: Int) {
         moveJob = navScope.launch(start = CoroutineStart.UNDISPATCHED) {
             moveProgress.snapTo(0f)
             gesture.snapTo(0f)
+            gestureShiftY.snapTo(0f)
+            touchYStart = null
             moveProgress.animateTo(1f, tween(duration, easing = easing))
             if (move == m) move = null
         }
@@ -387,28 +393,37 @@ private fun App(tick: Int) {
     // The hidden folder re-locks the moment you leave it, however you leave (back, gesture, tab).
     LaunchedEffect(screen) { if (screen != "sharedfolder") Sharing.lockFolder() }
 
-    // Predictive back, as on Android: while the finger is down the screen shrinks, rounds its
-    // corners and leans toward the swipe with the previous screen showing behind; letting go slides
-    // it away, cancelling settles it back.
+    // One UI 9 predictive back: top screen scales down to 0.90 with 26dp card corners and tracks
+    // the thumb horizontally + slightly vertically while uncovering the previous screen (-33.3% → 0).
+    // Releasing glides off in 400ms (OneUiEasing.Default); cancelling settles smoothly back in 250ms.
     PredictiveBackHandler(enabled = screen != "home") { events ->
         val from = screen
-        val m = Move(from, parentOf(from), MoveKind.Back)
+        val target = parentOf(from)
+        if (target == from) return@PredictiveBackHandler
+        val kind = if (isTab(from) && isTab(target)) MoveKind.Tab else MoveKind.Back
+        val m = Move(from, target, kind)
         moveJob?.cancel()
         moveProgress.snapTo(0f)
         gesture.snapTo(0f)
+        gestureShiftY.snapTo(0f)
+        touchYStart = null
         move = m
         try {
             events.collect { e ->
                 edge = e.swipeEdge
-                gesture.snapTo(e.progress)
+                val startY = touchYStart ?: e.touchY.also { touchYStart = it }
+                gesture.snapTo(e.progress.coerceIn(0f, 1f))
+                gestureShiftY.snapTo((e.touchY - startY).coerceIn(-120f, 120f) * 0.2f)
             }
             screen = m.to
             if (backStack.lastOrNull() == m.to) backStack = backStack.dropLast(1)
-            finish(m, OneUiDuration.PopExit)
+            else if (isTab(m.to)) backStack = emptyList()
+            finish(m, if (kind == MoveKind.Tab) OneUiDuration.Default else OneUiDuration.PopExit)
         } catch (e: CancellationException) {
-            // This coroutine is cancelled too, so settle back from another scope.
             moveJob = navScope.launch {
-                gesture.animateTo(0f, tween(OneUiDuration.GoToTop, easing = OneUiEasing.Default))
+                launch { gestureShiftY.animateTo(0f, tween(OneUiDuration.Switch, easing = OneUiEasing.Default)) }
+                gesture.animateTo(0f, tween(OneUiDuration.Switch, easing = OneUiEasing.Default))
+                touchYStart = null
                 if (move == m) move = null
             }
             throw e
@@ -516,8 +531,8 @@ private fun App(tick: Int) {
         val m = move
         val layers = when {
             m == null -> listOf(screen)
-            m.kind == MoveKind.Back -> listOf(m.to, m.from)
-            else -> listOf(m.from, m.to)
+            m.kind == MoveKind.Back -> listOf(m.to, m.from).distinct()
+            else -> listOf(m.from, m.to).distinct()
         }
         Box(Modifier.fillMaxSize().background(OneUi.colors.background)) {
             layers.forEach { s ->
@@ -526,7 +541,7 @@ private fun App(tick: Int) {
                     Box(
                         Modifier
                             .fillMaxSize()
-                            .graphicsLayer { placeLayer(m, s, moveProgress.value, gesture.value, edge) }
+                            .graphicsLayer { placeLayer(m, s, moveProgress.value, gesture.value, gestureShiftY.value, edge) }
                     ) {
                         CompositionLocalProvider(
                             LocalHazeState provides if (isOutgoing) null else hazeState,
@@ -535,12 +550,12 @@ private fun App(tick: Int) {
                         ) {
                             holder.SaveableStateProvider(s) { Screen(s) }
                         }
-                        // The screen being returned to starts dimmed and brightens as it's uncovered.
+                        // Underlying screen gently brightens from a subtle dim as it is uncovered.
                         if (m?.kind == MoveKind.Back && s == m.to) {
                             Box(
                                 Modifier
                                     .fillMaxSize()
-                                    .graphicsLayer { alpha = 0.35f * (1f - backReveal(moveProgress.value, gesture.value)) }
+                                    .graphicsLayer { alpha = 0.22f * (1f - backReveal(moveProgress.value, gesture.value)) }
                                     .background(Color.Black)
                             )
                         }
@@ -607,36 +622,61 @@ private fun backReveal(moveProgress: Float, gesture: Float) = 0.25f * gesture + 
  * down ([gesture]), then slides off that way once it's let go ([moveProgress]); the back button
  * and back arrows play just the slide.
  */
-private fun GraphicsLayerScope.placeLayer(m: Move?, s: String, moveProgress: Float, gesture: Float, edge: Int) {
+private fun GraphicsLayerScope.placeLayer(
+    m: Move?,
+    s: String,
+    moveProgress: Float,
+    gesture: Float,
+    shiftY: Float,
+    edge: Int,
+) {
     if (m == null) return
     val w = size.width
     when (m.kind) {
-        MoveKind.Tab -> if (s == m.to) {
-            alpha = ((moveProgress - 0.15f) / 0.85f).coerceIn(0f, 1f)
-        } else {
-            alpha = (1f - moveProgress * 2.5f).coerceIn(0f, 1f)
+        MoveKind.Tab -> {
+            val t = (gesture * 0.4f + moveProgress).coerceIn(0f, 1f)
+            if (s == m.to) {
+                alpha = ((t - 0.15f) / 0.85f).coerceIn(0f, 1f)
+            } else {
+                alpha = (1f - t * 2.5f).coerceIn(0f, 1f)
+            }
         }
         MoveKind.Forward -> if (s == m.to) {
             // One UI 9 page push: new page X 100%→0 (450ms, Push easing).
             translationX = w * (1f - moveProgress)
         } else {
-            // Old page slides to -33% and fades out over the first 150ms (1/3 of 450ms).
-            translationX = -w * 0.33f * moveProgress
+            // Old page slides to -33.3% and fades out over the first 150ms (1/3 of 450ms).
+            translationX = -w * 0.333f * moveProgress
             alpha = (1f - moveProgress * 3f).coerceIn(0f, 1f)
         }
         MoveKind.Back -> {
+            // Decelerated gesture progress feels natural under the finger (fast start, soft resistance).
+            val g = OneUiEasing.Default.transform(gesture.coerceIn(0f, 1f))
             val dir = if (edge == BackEventCompat.EDGE_RIGHT) -1f else 1f
             if (s == m.from) {
-                val scale = 1f - 0.1f * gesture
-                scaleX = scale
-                scaleY = scale
-                translationX = dir * (gesture * (w / 20f - 8.dp.toPx()) + moveProgress * w)
-                if (gesture > 0f) {
-                    shape = RoundedCornerShape(28.dp * gesture)
+                if (g > 0f) {
+                    // Predictive drag: shrink smoothly toward 0.90, round to One UI 26dp card corners,
+                    // lean 12% toward the swipe edge, then glide off-screen on release with zero jump.
+                    val dragX = dir * w * 0.12f * g
+                    val exitX = dir * w * 1.05f
+                    translationX = dragX + (exitX - dragX) * moveProgress
+                    translationY = shiftY * (1f - moveProgress)
+                    val scale = 1f - 0.10f * g
+                    scaleX = scale
+                    scaleY = scale
+                    shadowElevation = (8.dp.toPx() * g) * (1f - moveProgress)
+                    shape = RoundedCornerShape(26.dp * g)
                     clip = true
+                    alpha = (1f - ((moveProgress - 0.55f) / 0.45f).coerceIn(0f, 1f))
+                } else {
+                    // Tap Back button / top-left back arrow: One UI 9 pop exit (0 → 100%, 400ms Default).
+                    translationX = w * moveProgress
                 }
             } else {
-                translationX = -dir * w * 0.33f * (1f - backReveal(moveProgress, gesture))
+                // Underlying screen enters from -33.3% → 0 smoothly with the gesture and release.
+                val reveal = backReveal(moveProgress, g)
+                translationX = -dir * w * 0.333f * (1f - reveal)
+                alpha = (0.85f + 0.15f * reveal).coerceIn(0f, 1f)
             }
         }
     }
