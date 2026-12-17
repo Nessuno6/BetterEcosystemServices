@@ -418,7 +418,8 @@ private fun App(tick: Int) {
             screen = m.to
             if (backStack.lastOrNull() == m.to) backStack = backStack.dropLast(1)
             else if (isTab(m.to)) backStack = emptyList()
-            finish(m, if (kind == MoveKind.Tab) OneUiDuration.Default else OneUiDuration.PopExit)
+            // Predictive back already moved the card partway, so commit settles in 250ms (default easing).
+            finish(m, if (kind == MoveKind.Tab) OneUiDuration.Default else OneUiDuration.Switch)
         } catch (e: CancellationException) {
             moveJob = navScope.launch {
                 launch { gestureShiftY.animateTo(0f, tween(OneUiDuration.Switch, easing = OneUiEasing.Default)) }
@@ -550,12 +551,12 @@ private fun App(tick: Int) {
                         ) {
                             holder.SaveableStateProvider(s) { Screen(s) }
                         }
-                        // Underlying screen gently brightens from a subtle dim as it is uncovered.
+                        // Subtle dim on underlying screen that clears as it is uncovered.
                         if (m?.kind == MoveKind.Back && s == m.to) {
                             Box(
                                 Modifier
                                     .fillMaxSize()
-                                    .graphicsLayer { alpha = 0.22f * (1f - backReveal(moveProgress.value, gesture.value)) }
+                                    .graphicsLayer { alpha = 0.14f * (1f - backReveal(moveProgress.value, gesture.value)) }
                                     .background(Color.Black)
                             )
                         }
@@ -650,33 +651,43 @@ private fun GraphicsLayerScope.placeLayer(
             alpha = (1f - moveProgress * 3f).coerceIn(0f, 1f)
         }
         MoveKind.Back -> {
-            // Decelerated gesture progress feels natural under the finger (fast start, soft resistance).
+            // Native One UI 9 / Android 17 predictive back:
+            // - Foreground card shrinks to 0.90 with 28dp rounded corners, staying at least 8dp inside
+            //   BOTH left and right edges so all 4 corners remain visible while dragging.
+            // - Underlying screen stays full-bleed (no blank edge gap) and gently scales 0.96 → 1.0.
+            // - On release, the card glides away and fades out cleanly in 250ms (OneUiEasing.Default).
             val g = OneUiEasing.Default.transform(gesture.coerceIn(0f, 1f))
             val dir = if (edge == BackEventCompat.EDGE_RIGHT) -1f else 1f
             if (s == m.from) {
                 if (g > 0f) {
-                    // Predictive drag: shrink smoothly toward 0.90, round to One UI 26dp card corners,
-                    // lean 12% toward the swipe edge, then glide off-screen on release with zero jump.
-                    val dragX = dir * w * 0.12f * g
-                    val exitX = dir * w * 1.05f
-                    translationX = dragX + (exitX - dragX) * moveProgress
-                    translationY = shiftY * (1f - moveProgress)
                     val scale = 1f - 0.10f * g
-                    scaleX = scale
-                    scaleY = scale
-                    shadowElevation = (8.dp.toPx() * g) * (1f - moveProgress)
-                    shape = RoundedCornerShape(26.dp * g)
+                    val maxDragShift = (w * 0.05f - 8.dp.toPx()).coerceAtLeast(0f)
+                    val dragX = dir * maxDragShift * g
+                    val exitX = dir * w * 0.35f
+                    translationX = dragX + (exitX - dragX) * moveProgress
+                    translationY = shiftY.coerceIn(-16.dp.toPx(), 16.dp.toPx()) * (1f - moveProgress)
+                    val finalScale = scale - 0.04f * moveProgress
+                    scaleX = finalScale
+                    scaleY = finalScale
+                    shadowElevation = (12.dp.toPx() * g) * (1f - moveProgress)
+                    shape = RoundedCornerShape(28.dp * g)
                     clip = true
-                    alpha = (1f - ((moveProgress - 0.55f) / 0.45f).coerceIn(0f, 1f))
+                    alpha = (1f - moveProgress * 1.4f).coerceIn(0f, 1f)
                 } else {
                     // Tap Back button / top-left back arrow: One UI 9 pop exit (0 → 100%, 400ms Default).
                     translationX = w * moveProgress
                 }
             } else {
-                // Underlying screen enters from -33.3% → 0 smoothly with the gesture and release.
                 val reveal = backReveal(moveProgress, g)
-                translationX = -dir * w * 0.333f * (1f - reveal)
-                alpha = (0.85f + 0.15f * reveal).coerceIn(0f, 1f)
+                if (g > 0f) {
+                    // Stay full-bleed (zero blank gap on either edge) with subtle depth zoom 0.96 → 1.0.
+                    val underScale = 0.96f + 0.04f * reveal
+                    scaleX = underScale
+                    scaleY = underScale
+                } else {
+                    // Tap Back: One UI 9 pop enter (-33.3% → 0, 400ms Default).
+                    translationX = -w * 0.333f * (1f - moveProgress)
+                }
             }
         }
     }
