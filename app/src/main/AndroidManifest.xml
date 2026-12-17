@@ -62,6 +62,7 @@
         <package android:name="com.deangelis.betterecosystemservices.plugin.sharing" />
         <package android:name="com.deangelis.betterecosystemservices.plugin.secondscreen" />
         <package android:name="com.deangelis.betterecosystemservices.plugin.storage" />
+        <package android:name="com.droid.wayfinder" />
         <intent>
             <action android:name="android.intent.action.MAIN" />
             <category android:name="android.intent.category.LAUNCHER" />
@@ -250,6 +251,18 @@
         <receiver
             android:name=".InstallResultReceiver"
             android:exported="false" />
+
+        <!-- SAF DocumentsProvider exposing paired devices' shared storage to Wayfinder & Android file pickers. -->
+        <provider
+            android:name=".BesStorageDocumentsProvider"
+            android:authorities="com.deangelis.betterecosystemservices.documents"
+            android:exported="true"
+            android:grantUriPermissions="true"
+            android:permission="android.permission.MANAGE_DOCUMENTS">
+            <intent-filter>
+                <action android:name="android.content.action.DOCUMENTS_PROVIDER" />
+            </intent-filter>
+        </provider>
 
         <!-- Shizuku: an alternative to root for screen mirroring and app casting (runs as the ADB shell). -->
         <provider

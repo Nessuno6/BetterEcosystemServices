@@ -72,6 +72,9 @@ private fun FilePickerScreen(tick: Int, onBack: () -> Unit, onOpenSettings: () -
     val waiting by FileShare.waiting.collectAsState()
     val error by FileShare.error.collectAsState()
     val devices = peers.values.filter { it.active }.sortedWith(compareBy({ !FileShare.canReach(it.id) }, { it.name.lowercase() }))
+    val wayfinderLaunch = remember(tick) {
+        ctx.packageManager.getLaunchIntentForPackage("com.droid.wayfinder")
+    }
 
     OneUiScreen(
         title = Service.Files.title,
@@ -96,6 +99,20 @@ private fun FilePickerScreen(tick: Int, onBack: () -> Unit, onOpenSettings: () -
         error?.let { e ->
             item(key = "error") {
                 OneUiGroup { OneUiRow(title = "Couldn't open", summary = e, summaryColor = c.error) }
+            }
+        }
+
+        if (wayfinderLaunch != null) {
+            item(key = "wayfinder") {
+                OneUiGroup(Modifier.padding(top = 8.dp)) {
+                    OneUiRow(
+                        title = "Open in Wayfinder",
+                        summary = "Browse paired devices in Wayfinder with dual-pane copy, tabs and Quick Look",
+                        summaryColor = c.primary,
+                        leading = { Icon(painterResource(R.drawable.ic_devices), null, tint = c.primary, modifier = Modifier.size(28.dp)) },
+                        onClick = { runCatching { ctx.startActivity(wayfinderLaunch) } },
+                    )
+                }
             }
         }
 

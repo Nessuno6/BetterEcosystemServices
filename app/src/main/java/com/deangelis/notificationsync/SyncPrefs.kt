@@ -50,7 +50,6 @@ object SyncPrefs {
     private const val KEY_MIRROR_QUALITY = "mirror_quality"
     private const val KEY_MIRROR_AUDIO = "mirror_audio"
     private const val KEY_PAUSED = "connections_paused"
-    private const val KEY_CLIPBOARD = "clipboard_sync"
     private const val KEY_STORAGE_SHARE = "storage_share"
 
     private fun prefs(c: Context): SharedPreferences =
@@ -304,9 +303,6 @@ object SyncPrefs {
     fun paused(c: Context): Boolean = prefs(c).getBoolean(KEY_PAUSED, false)
     fun setPaused(c: Context, v: Boolean) = prefs(c).edit().putBoolean(KEY_PAUSED, v).commit()
 
-    /** Share the text clipboard between the paired devices (both ways). Off by default. */
-    fun clipboardSync(c: Context): Boolean = prefs(c).getBoolean(KEY_CLIPBOARD, false)
-    fun setClipboardSync(c: Context, v: Boolean) = prefs(c).edit().putBoolean(KEY_CLIPBOARD, v).apply()
 
     /** Let paired devices browse this device's shared storage (Android/data and obb stay private). Off by default. */
     fun storageShare(c: Context): Boolean = prefs(c).getBoolean(KEY_STORAGE_SHARE, false)

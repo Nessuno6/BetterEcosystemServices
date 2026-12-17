@@ -210,9 +210,6 @@ internal object SettingsSearch {
         entry("lock_delay", "Lock automatically", "set_general", item = "security",
             summary = "How soon the app locks again after you leave it",
             keywords = "lock delay, timeout, auto lock, blocco automatico, blocca automaticamente, ritardo blocco"),
-        entry("clipboard", "Clipboard sync", "set_general", item = "clipboard",
-            summary = "Copy on one device, paste on another",
-            keywords = "clipboard, copy, paste, universal clipboard, appunti, copia, incolla, copia e incolla"),
         entry("search_ai", "Understand plain language", "set_general", item = "search",
             summary = "Gemini Nano reads your search as a question and picks the best match",
             keywords = "search, smart search, natural language, gemini, nano, AI, ricerca, cerca, linguaggio naturale, " +

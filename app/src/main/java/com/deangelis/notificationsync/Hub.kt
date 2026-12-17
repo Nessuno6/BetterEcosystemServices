@@ -728,7 +728,6 @@ private fun RootRow(useRoot: Boolean, onChange: (Boolean) -> Unit) {
             if (useRoot) {
                 onChange(false)
                 SyncPrefs.setUseRoot(ctx, false)
-                ClipSync.privilegedChanged(ctx)
             } else {
                 checking = true
                 refused = false
@@ -738,7 +737,6 @@ private fun RootRow(useRoot: Boolean, onChange: (Boolean) -> Unit) {
                     refused = !ok
                     onChange(ok)
                     SyncPrefs.setUseRoot(ctx, ok)
-                    ClipSync.privilegedChanged(ctx)
                 }
             }
         },
@@ -794,7 +792,6 @@ private fun ShizukuRow(useRoot: Boolean) {
                 if (useShizuku) {
                     useShizuku = false
                     SyncPrefs.setUseShizuku(ctx, false)
-                    ClipSync.privilegedChanged(ctx)
                 } else {
                     shizukuAsking = true
                     scope.launch {
@@ -807,7 +804,6 @@ private fun ShizukuRow(useRoot: Boolean) {
                         }
                         useShizuku = ok == true
                         SyncPrefs.setUseShizuku(ctx, ok == true)
-                        ClipSync.privilegedChanged(ctx)
                     }
                 }
             },

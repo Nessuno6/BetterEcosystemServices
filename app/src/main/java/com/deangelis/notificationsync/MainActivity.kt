@@ -862,37 +862,6 @@ private fun GeneralSettingsScreen(tick: Int, onBack: () -> Unit, onOpenDevices: 
             key = "security-footer",
         )
 
-        sectionHeader("Clipboard")
-        item(key = "clipboard") {
-            var clip by remember { mutableStateOf(SyncPrefs.clipboardSync(ctx)) }
-            val background by ClipSync.backgroundActive.collectAsState()
-            val rooted = remember(tick) { Privileged.enabled(ctx) }
-            OneUiGroup {
-                OneUiSwitchRow(
-                    title = "Clipboard sync",
-                    summary = when {
-                        !clip -> "Copy on one device, paste on another"
-                        background -> "On · text you copy is shared with your devices, even in the background"
-                        rooted -> "On · starting background access…"
-                        else -> "On · works while the app is open; turn on root or Shizuku for the background"
-                    },
-                    checked = clip,
-                    onCheckedChange = {
-                        clip = it
-                        SyncPrefs.setClipboardSync(ctx, it)
-                        ClipSync.settingChanged(ctx)
-                    },
-                )
-            }
-        }
-        footnote(
-            "Shares the text you copy between your devices, both ways, encrypted with your pairing code. " +
-                "Passwords and one-time codes that apps mark sensitive are never shared. Android only lets apps " +
-                "read the clipboard in the background with root or Shizuku; without them, it's shared while the " +
-                "app is open.",
-            key = "clipboard-footer",
-        )
-
         sectionHeader("Search")
         item(key = "search") {
             var aiSearch by remember { mutableStateOf(SyncPrefs.aiSearch(ctx)) }

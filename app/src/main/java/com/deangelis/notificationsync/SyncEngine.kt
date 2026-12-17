@@ -203,7 +203,6 @@ object SyncEngine {
             watchStreams()
             watchLocalReach()
             startLanProbe()
-            ClipSync.start(app)
         } catch (e: Exception) {
             Log.e(TAG, "start failed", e)
             _status.update { it.copy(lastError = "Could not start: ${e.message}") }
@@ -233,7 +232,6 @@ object SyncEngine {
         directLinkJob?.cancel()
         directLinkJob = null
         WifiDirect.stop()
-        ClipSync.stop()
         runCatching { directServer?.close() }
         directServer = null
         CloudSync.stop()
@@ -938,7 +936,6 @@ object SyncEngine {
                 }
                 Mirror.replaceAll(app, senderId, items)
             }
-            "clip" -> ClipSync.onRemoteClip(msg.optString("text"))
             "fileReq", "fileOffer", "fileDeny", "fileEnd" -> FileShare.onMessage(app, senderId, name, msg)
             // Smart Calendar Sync on a PC: its calendars here, an event to add, change or remove.
             "calList", "calPut", "calDel", "calCheck", "calEvents" -> PhoneCalendar.onMessage(app, senderId, name, msg)

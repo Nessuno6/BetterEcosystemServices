@@ -41,8 +41,33 @@ object FileShare {
 
     private val io = Executors.newCachedThreadPool()
     @Volatile private var server: ServerSocket? = null
+    private val pendingOffers = java.util.concurrent.ConcurrentHashMap<String, java.util.concurrent.CompletableFuture<Int>>()
 
     fun canReach(peer: String) = SyncEngine.localAddresses(peer).isNotEmpty()
+
+    /**
+     * Synchronously opens a [FileClient] to [peer] for background/DocumentsProvider callers (e.g. Wayfinder).
+     * Reuses the active session if already open to [peer], otherwise negotiates a fresh encrypted stream.
+     */
+    fun openBlocking(peer: String, peerName: String, timeoutMs: Long = 8_000L): FileClient? {
+        _session.value?.takeIf { it.peer == peer }?.let { return it.client }
+        val crypto = SyncEngine.cryptoOrNull() ?: return null
+        val future = java.util.concurrent.CompletableFuture<Int>()
+        pendingOffers[peer] = future
+        SyncEngine.sendTo(peer, JSONObject().put("t", "fileReq"))
+        val port = runCatching { future.get(timeoutMs, java.util.concurrent.TimeUnit.MILLISECONDS) }.getOrNull()
+        pendingOffers.remove(peer, future)
+        if (port == null || port <= 0) return null
+        for (a in SyncEngine.localAddresses(peer)) {
+            val socket = runCatching { Socket().apply { connect(InetSocketAddress(a, port), 5000) } }.getOrNull()
+            if (socket != null) {
+                val client = FileClient(FileStream(socket, crypto))
+                _session.value = Session(peer, peerName, client)
+                return client
+            }
+        }
+        return null
+    }
 
     // ------------------------------------------------------------------ browsing another device
 
@@ -109,13 +134,24 @@ object FileShare {
                 if (port == null) SyncEngine.sendTo(from, JSONObject().put("t", "fileDeny").put("why", "Couldn't start"))
                 else SyncEngine.sendTo(from, JSONObject().put("t", "fileOffer").put("filePort", port))
             }
-            "fileOffer" -> if (_waiting.value == from) {
-                _waiting.value = null
-                connect(ctx, from, name, msg.optInt("filePort"))
+            "fileOffer" -> {
+                val port = msg.optInt("filePort")
+                val waiter = pendingOffers.remove(from)
+                if (waiter != null) {
+                    waiter.complete(port)
+                } else if (_waiting.value == from) {
+                    _waiting.value = null
+                    connect(ctx, from, name, port)
+                }
             }
-            "fileDeny" -> if (_waiting.value == from) {
-                _waiting.value = null
-                _error.value = msg.optString("why", "$name didn't allow it")
+            "fileDeny" -> {
+                val waiter = pendingOffers.remove(from)
+                if (waiter != null) {
+                    waiter.complete(-1)
+                } else if (_waiting.value == from) {
+                    _waiting.value = null
+                    _error.value = msg.optString("why", "$name didn't allow it")
+                }
             }
             "fileEnd" -> closeSession(tellPeer = false)
         }

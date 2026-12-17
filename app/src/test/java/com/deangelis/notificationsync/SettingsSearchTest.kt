@@ -75,10 +75,6 @@ class SettingsSearchTest {
         fun top(q: String) = SettingsSearch.search(q, developer = false).firstOrNull()?.id
         assertEquals("app_lock", top("app lock"))
         assertEquals("app_lock", top("App Lock"))
-        assertEquals("clipboard", top("clipboard"))
-        assertEquals("clipboard", top("clipbaord"))
-        assertEquals("clipboard", top("appunti"))
-        assertEquals("clipboard", top("copia incolla"))
         assertEquals("picture_quality", top("qualità"))
         assertEquals("picture_quality", top("qualita"))
         assertEquals("remote_volume", top("volume"))
@@ -88,7 +84,6 @@ class SettingsSearchTest {
         assertEquals("history", top("cronologia"))
         assertEquals("use_shizuku", top("shizuku"))
         // While typing.
-        assertEquals("clipboard", top("clipb"))
         assertEquals("app_lock", top("blocco"))
     }
 
@@ -97,7 +92,6 @@ class SettingsSearchTest {
         fun top3(q: String) = SettingsSearch.search(q, developer = false).take(3).map { it.id }
         assertTrue(top3("how do I lock the app").toString(), "app_lock" in top3("how do I lock the app"))
         assertTrue(top3("come bloccare l'app con l'impronta").toString(), "app_lock" in top3("come bloccare l'app con l'impronta"))
-        assertTrue(top3("copy on my phone and paste on the pc").toString(), "clipboard" in top3("copy on my phone and paste on the pc"))
     }
 
     @Test
