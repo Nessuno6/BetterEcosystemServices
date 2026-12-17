@@ -299,65 +299,84 @@ internal fun HomeScreen(tick: Int, onOpen: (Service) -> Unit, onOpenGeneral: () 
             }
         }
 
-        sectionHeader("Services")
-        item(key = "services") {
-            OneUiGroup {
-                Service.entries.forEachIndexed { i, s ->
-                    if (i > 0) GroupDivider(start = 72.dp)
-                    val pluginDesc = PluginManager.descriptorFor(s)
-                    val pluginState = installedPlugins[pluginDesc]
-                    val pluginInstalled = pluginState?.installed == true
-                    val pluginUpdate = updater.release?.plugins?.get(pluginDesc)?.takeIf { GitHubUpdater.hasPluginUpdate(pluginDesc) }
-                    val (summary, color) = if (!pluginInstalled) {
-                        "Plugin not installed · install from GitHub" to c.textSecondary
-                    } else when (s) {
-                        Service.Notifications -> when {
-                            setupMissing -> "Finish setup to start syncing" to c.warning
-                            !paired -> "Not paired" to c.textSecondary
-                            !sending -> "Receiving only · not sending this device's notifications" to c.textSecondary
-                            else -> "On" to c.primary
-                        }
-                        Service.Calendar -> when {
-                            !paired -> "Not paired" to c.textSecondary
-                            pcs.isEmpty() -> "Runs on your PC · pair Better Ecosystem Services for Windows" to c.textSecondary
-                            waitingForPc > 0 -> "$waitingForPc ${if (waitingForPc == 1) "notification" else "notifications"} waiting for your PC" to c.warning
-                            pcOnline != null -> "On · with ${pcOnline.name}" to c.primary
-                            else -> "Your PC is off or out of reach" to c.textSecondary
-                        }
-                        Service.Sharing -> when {
-                            mirrorSharing != null -> "Sharing this screen with ${mirrorSharing!!.peerName}" to c.success
-                            mirrorViewing != null -> "Watching ${mirrorViewing!!.peerName}" to c.success
-                            castCasting != null -> "Casting ${castCasting!!.appLabel} to ${castCasting!!.peerName}" to c.success
-                            castViewing != null -> "Using ${castViewing!!.appLabel} from ${castViewing!!.peerName}" to c.success
-                            !paired -> "Not paired" to c.textSecondary
-                            else -> "Ready" to c.primary
-                        }
-                        Service.SecondScreen -> when {
-                            receiver is MiracastReceiver.State.Showing -> "Showing ${(receiver as MiracastReceiver.State.Showing).source}" to c.success
-                            receiver !is MiracastReceiver.State.Off -> "Ready as a wireless display" to c.primary
-                            rooted -> "Open to use this device as a screen for your PC" to c.primary
-                            !rooted -> "Needs root or Shizuku (Settings → General)" to c.textSecondary
-                            else -> "Ready" to c.primary
-                        }
-                        Service.Files -> when {
-                            !paired -> "Not paired" to c.textSecondary
-                            SyncPrefs.storageShare(ctx) && !FileServer.available() -> "Sharing on · needs All files access" to c.warning
-                            SyncPrefs.storageShare(ctx) -> "Browse files · this device is shared" to c.primary
-                            else -> "Browse files between your devices" to c.primary
-                        }
+        val installedList = Service.entries.filter { installedPlugins[PluginManager.descriptorFor(it)]?.installed == true }
+        val availableList = Service.entries.filter { installedPlugins[PluginManager.descriptorFor(it)]?.installed != true }
+
+        @Composable
+        fun ServiceRow(s: Service, pluginInstalled: Boolean) {
+            val pluginDesc = PluginManager.descriptorFor(s)
+            val pluginUpdate = updater.release?.plugins?.get(pluginDesc)?.takeIf { GitHubUpdater.hasPluginUpdate(pluginDesc) }
+            val (summary, color) = if (!pluginInstalled) {
+                "Plugin not installed · install from GitHub" to c.textSecondary
+            } else when (s) {
+                Service.Notifications -> when {
+                    setupMissing -> "Finish setup to start syncing" to c.warning
+                    !paired -> "Not paired" to c.textSecondary
+                    !sending -> "Receiving only · not sending this device's notifications" to c.textSecondary
+                    else -> "On" to c.primary
+                }
+                Service.Calendar -> when {
+                    !paired -> "Not paired" to c.textSecondary
+                    pcs.isEmpty() -> "Runs on your PC · pair Better Ecosystem Services for Windows" to c.textSecondary
+                    waitingForPc > 0 -> "$waitingForPc ${if (waitingForPc == 1) "notification" else "notifications"} waiting for your PC" to c.warning
+                    pcOnline != null -> "On · with ${pcOnline.name}" to c.primary
+                    else -> "Your PC is off or out of reach" to c.textSecondary
+                }
+                Service.Sharing -> when {
+                    mirrorSharing != null -> "Sharing this screen with ${mirrorSharing!!.peerName}" to c.success
+                    mirrorViewing != null -> "Watching ${mirrorViewing!!.peerName}" to c.success
+                    castCasting != null -> "Casting ${castCasting!!.appLabel} to ${castCasting!!.peerName}" to c.success
+                    castViewing != null -> "Using ${castViewing!!.appLabel} from ${castViewing!!.peerName}" to c.success
+                    !paired -> "Not paired" to c.textSecondary
+                    else -> "Ready" to c.primary
+                }
+                Service.SecondScreen -> when {
+                    receiver is MiracastReceiver.State.Showing -> "Showing ${(receiver as MiracastReceiver.State.Showing).source}" to c.success
+                    receiver !is MiracastReceiver.State.Off -> "Ready as a wireless display" to c.primary
+                    rooted -> "Open to use this device as a screen for your PC" to c.primary
+                    !rooted -> "Needs root or Shizuku (Settings → General)" to c.textSecondary
+                    else -> "Ready" to c.primary
+                }
+                Service.Files -> when {
+                    !paired -> "Not paired" to c.textSecondary
+                    SyncPrefs.storageShare(ctx) && !FileServer.available() -> "Sharing on · needs All files access" to c.warning
+                    SyncPrefs.storageShare(ctx) -> "Browse files · this device is shared" to c.primary
+                    else -> "Browse files between your devices" to c.primary
+                }
+            }
+            OneUiRow(
+                title = s.title,
+                summary = summary,
+                summaryColor = color,
+                leading = { ServiceIcon(s.icon, enabled = pluginInstalled) },
+                onClick = { if (pluginInstalled) onOpen(s) else installPrompt = s },
+                trailing = when {
+                    !pluginInstalled -> { { OneUiTextAction("Install") { installPlugin(s) } } }
+                    pluginUpdate != null -> { { OneUiTextAction("Update") { installPlugin(s) } } }
+                    else -> null
+                },
+            )
+        }
+
+        if (installedList.isNotEmpty()) {
+            sectionHeader("Services")
+            item(key = "services") {
+                OneUiGroup {
+                    installedList.forEachIndexed { i, s ->
+                        if (i > 0) GroupDivider(start = 72.dp)
+                        ServiceRow(s, pluginInstalled = true)
                     }
-                    OneUiRow(
-                        title = s.title,
-                        summary = summary,
-                        summaryColor = color,
-                        leading = { ServiceIcon(s.icon, enabled = pluginInstalled) },
-                        onClick = { if (pluginInstalled) onOpen(s) else installPrompt = s },
-                        trailing = when {
-                            !pluginInstalled -> { { OneUiTextAction("Install") { installPlugin(s) } } }
-                            pluginUpdate != null -> { { OneUiTextAction("Update") { installPlugin(s) } } }
-                            else -> null
-                        },
-                    )
+                }
+            }
+        }
+        if (availableList.isNotEmpty()) {
+            sectionHeader("Available plugins")
+            item(key = if (installedList.isEmpty()) "services" else "available-plugins") {
+                OneUiGroup {
+                    availableList.forEachIndexed { i, s ->
+                        if (i > 0) GroupDivider(start = 72.dp)
+                        ServiceRow(s, pluginInstalled = false)
+                    }
                 }
             }
         }
