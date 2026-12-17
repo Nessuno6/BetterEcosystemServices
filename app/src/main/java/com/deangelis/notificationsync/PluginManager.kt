@@ -109,7 +109,22 @@ object PluginManager {
         _plugins.value[descriptorFor(service)]
 
     fun isInstalled(service: com.deangelis.notificationsync.Service): Boolean =
-        stateOf(service)?.let { it.installed && it.signatureValid } == true
+        stateOf(service)?.installed == true
+
+    /** Returns true if [route] belongs to the core app or to an installed plugin. */
+    fun isRouteAvailable(route: String): Boolean {
+        val plugin = when (route) {
+            "notifications", "apps", "persistent", "history", "set_notifications",
+            "dev_notifications", "notifaccess", "sharedfolder" -> BesPluginContract.Plugin.Notifications
+            "calendar", "summaries", "review", "ask", "set_calendar",
+            "dev_calendar" -> BesPluginContract.Plugin.Calendar
+            "sharing", "set_sharing" -> BesPluginContract.Plugin.Sharing
+            "second_screen", "set_second_screen" -> BesPluginContract.Plugin.SecondScreen
+            "files", "set_files" -> BesPluginContract.Plugin.Storage
+            else -> return true
+        }
+        return _plugins.value[plugin]?.installed == true
+    }
 
     fun uninstall(ctx: Context, plugin: BesPluginContract.Plugin) {
         runCatching {

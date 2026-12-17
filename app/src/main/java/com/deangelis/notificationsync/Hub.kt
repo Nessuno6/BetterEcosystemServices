@@ -371,9 +371,12 @@ internal fun HomeScreen(tick: Int, onOpen: (Service) -> Unit, onOpenGeneral: () 
 
 // ------------------------------------------------------------------ settings
 
-/** The Settings tab: general settings, then one page per service. */
+/** The Settings tab: general settings, then one page per installed service plugin. */
 @Composable
 internal fun SettingsHomeScreen(onOpenGeneral: () -> Unit, onOpen: (Service) -> Unit, onOpenSearch: () -> Unit) {
+    val installedPlugins by PluginManager.plugins.collectAsState()
+    val installedServices = Service.entries.filter { installedPlugins[PluginManager.descriptorFor(it)]?.installed == true }
+
     OneUiScreen(
         title = "Settings",
         actions = listOf(OneUiAction(R.drawable.ic_search, "Search settings", onOpenSearch)),
@@ -391,27 +394,30 @@ internal fun SettingsHomeScreen(onOpenGeneral: () -> Unit, onOpen: (Service) -> 
                 )
             }
         }
-        sectionHeader("Services")
-        item(key = "service-settings") {
-            OneUiGroup {
-                Service.entries.forEachIndexed { i, s ->
-                    if (i > 0) GroupDivider(start = 72.dp)
-                    OneUiRow(
-                        title = s.title,
-                        summary = when (s) {
-                            Service.Notifications -> "Replies, media controls, sharing"
-                            Service.Calendar -> "What your PC gets, calendar access"
-                            Service.Sharing -> "Picture quality, sound, remote control"
-                            Service.SecondScreen -> "Resolution, scaling, picture"
-                            Service.Files -> "Share this device, browse others"
-                        },
-                        enabled = s.available,
-                        leading = { ServiceIcon(s.icon, enabled = s.available) },
-                        onClick = { onOpen(s) },
-                        trailing = { Chevron() },
-                    )
+        if (installedServices.isNotEmpty()) {
+            sectionHeader("Services")
+            item(key = "service-settings") {
+                OneUiGroup {
+                    installedServices.forEachIndexed { i, s ->
+                        if (i > 0) GroupDivider(start = 72.dp)
+                        OneUiRow(
+                            title = s.title,
+                            summary = when (s) {
+                                Service.Notifications -> "Replies, media controls, sharing"
+                                Service.Calendar -> "What your PC gets, calendar access"
+                                Service.Sharing -> "Picture quality, sound, remote control"
+                                Service.SecondScreen -> "Resolution, scaling, picture"
+                                Service.Files -> "Share this device, browse others"
+                            },
+                            leading = { ServiceIcon(s.icon, enabled = true) },
+                            onClick = { onOpen(s) },
+                            trailing = { Chevron() },
+                        )
+                    }
                 }
             }
+        } else {
+            footnote("Install plugins from Home to configure their settings here.", key = "no-plugins-settings")
         }
     }
 }
@@ -603,6 +609,9 @@ internal fun DeveloperHomeScreen(
 ) {
     val ctx = LocalContext.current
     val c = OneUi.colors
+    val installedPlugins by PluginManager.plugins.collectAsState()
+    val hasNotif = installedPlugins[BesPluginContract.Plugin.Notifications]?.installed == true
+    val hasCal = installedPlugins[BesPluginContract.Plugin.Calendar]?.installed == true
     OneUiScreen(title = "Developer options") {
         item(key = "general") {
             OneUiGroup(Modifier.padding(top = 8.dp)) {
@@ -615,24 +624,30 @@ internal fun DeveloperHomeScreen(
                 )
             }
         }
-        sectionHeader("Services")
-        item(key = "dev-services") {
-            OneUiGroup {
-                OneUiRow(
-                    title = Service.Notifications.title,
-                    summary = "Notification access",
-                    leading = { ServiceIcon(Service.Notifications.icon) },
-                    onClick = onOpenNotifications,
-                    trailing = { Chevron() },
-                )
-                GroupDivider(start = 80.dp)
-                OneUiRow(
-                    title = Service.Calendar.title,
-                    summary = "Test conversation",
-                    leading = { ServiceIcon(Service.Calendar.icon) },
-                    onClick = onOpenCalendar,
-                    trailing = { Chevron() },
-                )
+        if (hasNotif || hasCal) {
+            sectionHeader("Services")
+            item(key = "dev-services") {
+                OneUiGroup {
+                    if (hasNotif) {
+                        OneUiRow(
+                            title = Service.Notifications.title,
+                            summary = "Notification access",
+                            leading = { ServiceIcon(Service.Notifications.icon) },
+                            onClick = onOpenNotifications,
+                            trailing = { Chevron() },
+                        )
+                    }
+                    if (hasNotif && hasCal) GroupDivider(start = 72.dp)
+                    if (hasCal) {
+                        OneUiRow(
+                            title = Service.Calendar.title,
+                            summary = "Test conversation",
+                            leading = { ServiceIcon(Service.Calendar.icon) },
+                            onClick = onOpenCalendar,
+                            trailing = { Chevron() },
+                        )
+                    }
+                }
             }
         }
         item(key = "dev-off") {

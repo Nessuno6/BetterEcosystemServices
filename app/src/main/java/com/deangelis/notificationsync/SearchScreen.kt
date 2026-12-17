@@ -57,7 +57,10 @@ internal fun SearchScreen(devOptions: Boolean, onBack: () -> Unit, onOpen: (Sear
     val aiStatus by SmartReplies.status.collectAsState()
     LaunchedEffect(Unit) { if (aiOn) SmartReplies.refreshStatus(ctx) }
 
-    val results = remember(query, devOptions) { SettingsSearch.search(query, devOptions) }
+    val installedPlugins by PluginManager.plugins.collectAsState()
+    val results = remember(query, devOptions, installedPlugins) {
+        SettingsSearch.search(query, devOptions).filter { PluginManager.isRouteAvailable(it.route) }
+    }
 
     // Gemini Nano's picks, kept with the query they're for so coming back from a result doesn't ask again.
     var pickIds by rememberSaveable { mutableStateOf("") }
@@ -72,7 +75,7 @@ internal fun SearchScreen(devOptions: Boolean, onBack: () -> Unit, onOpen: (Sear
         if (aiStatus == FeatureStatus.DOWNLOADABLE) SearchAi.ensureModel(ctx)
         if (aiStatus != FeatureStatus.AVAILABLE) return@LaunchedEffect
         delay(600) // wait for a pause in typing
-        val candidates = SettingsSearch.candidates(query, devOptions)
+        val candidates = SettingsSearch.candidates(query, devOptions).filter { PluginManager.isRouteAvailable(it.route) }
         if (candidates.size < 2) return@LaunchedEffect // nothing to choose between
         thinking = true
         try {
@@ -83,7 +86,10 @@ internal fun SearchScreen(devOptions: Boolean, onBack: () -> Unit, onOpen: (Sear
             thinking = false
         }
     }
-    val picks = remember(pickIds) { pickIds.split(",").mapNotNull { id -> SettingsSearch.entries.find { it.id == id } } }
+    val picks = remember(pickIds, installedPlugins) {
+        pickIds.split(",").mapNotNull { id -> SettingsSearch.entries.find { it.id == id } }
+            .filter { PluginManager.isRouteAvailable(it.route) }
+    }
     val rest = results.filter { it !in picks }
     val open: (SearchEntry) -> Unit = { keyboard?.hide(); onOpen(it) }
 
