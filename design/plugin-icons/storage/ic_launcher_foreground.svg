@@ -1,0 +1,31 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 108 108" width="108" height="108">
+  <defs>
+    <linearGradient id="folderBack" x1="54" y1="30" x2="54" y2="52" gradientUnits="userSpaceOnUse">
+      <stop offset="0" stop-color="#FFF0DC"/>
+      <stop offset="1" stop-color="#FFD4A3"/>
+    </linearGradient>
+    <linearGradient id="folderFront" x1="54" y1="40" x2="54" y2="77" gradientUnits="userSpaceOnUse">
+      <stop offset="0" stop-color="#FFFFFF"/>
+      <stop offset="1" stop-color="#FFEAD1"/>
+    </linearGradient>
+    <linearGradient id="xfer" x1="40" y1="48" x2="68" y2="70" gradientUnits="userSpaceOnUse">
+      <stop offset="0" stop-color="#7582FF"/>
+      <stop offset="1" stop-color="#3646D9"/>
+    </linearGradient>
+  </defs>
+  <g transform="translate(54 54) scale(0.86) translate(-54 -54)">
+    <!-- shadow -->
+    <path d="M31 31 L45 31 C47.5 31 49.4 32.2 50.8 34.2 L53 37.5 L77 37.5 C80.3 37.5 83 40.2 83 43.5 L83 70.5 C83 74.1 80.1 77 76.5 77 L31.5 77 C27.9 77 25 74.1 25 70.5 L25 37 C25 33.7 27.7 31 31 31 Z" fill="#6E2707" fill-opacity="0.22" transform="translate(0 3)"/>
+    <!-- folder back + tab -->
+    <path d="M31 31 L45 31 C47.5 31 49.4 32.2 50.8 34.2 L53 37.5 L77 37.5 C80.3 37.5 83 40.2 83 43.5 L83 56 L25 56 L25 37 C25 33.7 27.7 31 31 31 Z" fill="url(#folderBack)"/>
+    <!-- folder front -->
+    <rect x="25" y="42" width="58" height="35" rx="6.5" fill="url(#folderFront)"/>
+    <!-- bidirectional transfer arrows -->
+    <g fill="none" stroke="url(#xfer)" stroke-width="4.2" stroke-linecap="round" stroke-linejoin="round">
+      <path d="M43 54.5 L65 54.5"/>
+      <path d="M60 49.5 L65 54.5 L60 59.5"/>
+      <path d="M65 65 L43 65"/>
+      <path d="M48 60 L43 65 L48 70"/>
+    </g>
+  </g>
+</svg>

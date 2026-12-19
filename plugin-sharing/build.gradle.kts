@@ -13,8 +13,8 @@ android {
         applicationId = "com.deangelis.betterecosystemservices.plugin.sharing"
         minSdk = 36
         targetSdk = 37
-        versionCode = 32
-        versionName = "3.2.0"
+        versionCode = 33
+        versionName = "3.3.0"
     }
 
     compileOptions {

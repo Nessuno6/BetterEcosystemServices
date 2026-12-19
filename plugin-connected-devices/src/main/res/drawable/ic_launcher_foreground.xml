@@ -1,0 +1,32 @@
+<?xml version="1.0" encoding="utf-8"?>
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:aapt="http://schemas.android.com/aapt"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+    <group android:scaleX="0.86" android:scaleY="0.86" android:translateX="7.56" android:translateY="7.56">
+        <path android:pathData="M54,29 A25,25 0 1,1 53.99,29 Z" android:strokeColor="#FFFFFFFF" android:strokeAlpha="0.28" android:strokeWidth="6.5" />
+        <group android:translateY="3">
+            <path android:pathData="M54,29 A25,25 0 1,1 32.35,66.5" android:strokeColor="#08472D" android:strokeAlpha="0.22" android:strokeWidth="6.5" android:strokeLineCap="round" />
+            <path android:pathData="M56.5,39 L44.5,55.5 L53,55.5 L51.5,69 L63.5,52.5 L55,52.5 Z" android:fillColor="#08472D" android:fillAlpha="0.22" />
+        </group>
+        <path android:pathData="M54,29 A25,25 0 1,1 32.35,66.5" android:strokeWidth="6.5" android:strokeLineCap="round">
+            <aapt:attr name="android:strokeColor">
+                <gradient android:type="linear" android:startX="30" android:startY="26" android:endX="78" android:endY="82">
+                    <item android:offset="0" android:color="#FFFFFFFF" />
+                    <item android:offset="1" android:color="#FFD2FCE8" />
+                </gradient>
+            </aapt:attr>
+        </path>
+        <path android:pathData="M34,36 A4,4 0 1,1 33.99,36 Z" android:fillColor="#FFFFFFFF" android:fillAlpha="0.95" />
+        <path android:pathData="M56.5,39 L44.5,55.5 L53,55.5 L51.5,69 L63.5,52.5 L55,52.5 Z">
+            <aapt:attr name="android:fillColor">
+                <gradient android:type="linear" android:startX="46" android:startY="38" android:endX="62" android:endY="70">
+                    <item android:offset="0" android:color="#FFFFF078" />
+                    <item android:offset="1" android:color="#FFFF9E1B" />
+                </gradient>
+            </aapt:attr>
+        </path>
+    </group>
+</vector>

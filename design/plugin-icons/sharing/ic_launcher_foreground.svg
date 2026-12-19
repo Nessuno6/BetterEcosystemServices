@@ -1,0 +1,41 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 108 108" width="108" height="108">
+  <defs>
+    <linearGradient id="backBody" x1="44" y1="30" x2="44" y2="62" gradientUnits="userSpaceOnUse">
+      <stop offset="0" stop-color="#F5F0FF"/>
+      <stop offset="1" stop-color="#D7C7FF"/>
+    </linearGradient>
+    <linearGradient id="frontBody" x1="62" y1="45" x2="62" y2="79" gradientUnits="userSpaceOnUse">
+      <stop offset="0" stop-color="#FFFFFF"/>
+      <stop offset="1" stop-color="#E7DDFF"/>
+    </linearGradient>
+    <linearGradient id="frontScreen" x1="62" y1="48" x2="62" y2="75" gradientUnits="userSpaceOnUse">
+      <stop offset="0" stop-color="#EEE8FF"/>
+      <stop offset="1" stop-color="#C8B6FF"/>
+    </linearGradient>
+    <linearGradient id="castArrow" x1="60" y1="26" x2="82" y2="46" gradientUnits="userSpaceOnUse">
+      <stop offset="0" stop-color="#76FFE0"/>
+      <stop offset="1" stop-color="#14B8A6"/>
+    </linearGradient>
+  </defs>
+  <g transform="translate(54 54) scale(0.86) translate(-54 -54)">
+    <!-- shadows -->
+    <g fill="#2A126B" fill-opacity="0.22" transform="translate(0 3)">
+      <rect x="26" y="32" width="35" height="28" rx="5"/>
+      <rect x="42" y="47" width="40" height="31" rx="5.5"/>
+    </g>
+    <g fill="none" stroke="#2A126B" stroke-opacity="0.22" stroke-width="4.6" stroke-linecap="round" stroke-linejoin="round" transform="translate(0 3)">
+      <path d="M64 33 C72 33 75 36 75 42.5"/>
+      <path d="M70.5 38.5 L75 43 L79.5 38.5"/>
+    </g>
+    <!-- back source screen -->
+    <rect x="26" y="32" width="35" height="28" rx="5" fill="url(#backBody)"/>
+    <!-- front target screen -->
+    <rect x="42" y="47" width="40" height="31" rx="5.5" fill="url(#frontBody)"/>
+    <rect x="45.25" y="50.25" width="33.5" height="24.5" rx="3" fill="url(#frontScreen)"/>
+    <!-- cast arrow -->
+    <g fill="none" stroke="url(#castArrow)" stroke-width="4.6" stroke-linecap="round" stroke-linejoin="round">
+      <path d="M64 33 C72 33 75 36 75 42.5"/>
+      <path d="M70.5 38.5 L75 43 L79.5 38.5"/>
+    </g>
+  </g>
+</svg>

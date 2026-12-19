@@ -1,0 +1,27 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 108 108" width="108" height="108">
+  <defs>
+    <linearGradient id="ringArc" x1="30" y1="26" x2="78" y2="82" gradientUnits="userSpaceOnUse">
+      <stop offset="0" stop-color="#FFFFFF"/>
+      <stop offset="1" stop-color="#D2FCE8"/>
+    </linearGradient>
+    <linearGradient id="bolt" x1="46" y1="38" x2="62" y2="70" gradientUnits="userSpaceOnUse">
+      <stop offset="0" stop-color="#FFF078"/>
+      <stop offset="1" stop-color="#FF9E1B"/>
+    </linearGradient>
+  </defs>
+  <g transform="translate(54 54) scale(0.86) translate(-54 -54)">
+    <!-- subtle full ring track -->
+    <circle cx="54" cy="54" r="25" fill="none" stroke="#FFFFFF" stroke-opacity="0.28" stroke-width="6.5"/>
+    <!-- shadows -->
+    <g transform="translate(0 3)">
+      <path d="M54 29 A25 25 0 1 1 32.35 66.5" fill="none" stroke="#08472D" stroke-opacity="0.22" stroke-width="6.5" stroke-linecap="round"/>
+      <path d="M56.5 39 L44.5 55.5 L53 55.5 L51.5 69 L63.5 52.5 L55 52.5 Z" fill="#08472D" fill-opacity="0.22"/>
+    </g>
+    <!-- bright battery gauge arc (~240 deg) -->
+    <path d="M54 29 A25 25 0 1 1 32.35 66.5" fill="none" stroke="url(#ringArc)" stroke-width="6.5" stroke-linecap="round"/>
+    <!-- accessory node dot in the open gap -->
+    <circle cx="34" cy="40" r="4" fill="#FFFFFF" fill-opacity="0.95"/>
+    <!-- lightning bolt -->
+    <path d="M56.5 39 L44.5 55.5 L53 55.5 L51.5 69 L63.5 52.5 L55 52.5 Z" fill="url(#bolt)"/>
+  </g>
+</svg>

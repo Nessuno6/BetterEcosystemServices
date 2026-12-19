@@ -1,0 +1,32 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 108 108" width="108" height="108">
+  <defs>
+    <linearGradient id="bellBody" x1="50" y1="30" x2="50" y2="72" gradientUnits="userSpaceOnUse">
+      <stop offset="0" stop-color="#FFFFFF"/>
+      <stop offset="1" stop-color="#D8E9FF"/>
+    </linearGradient>
+    <linearGradient id="clapper" x1="50" y1="70" x2="50" y2="81" gradientUnits="userSpaceOnUse">
+      <stop offset="0" stop-color="#DCEBFF"/>
+      <stop offset="1" stop-color="#A8CCFF"/>
+    </linearGradient>
+    <linearGradient id="accent" x1="58" y1="24" x2="82" y2="48" gradientUnits="userSpaceOnUse">
+      <stop offset="0" stop-color="#FFC86B"/>
+      <stop offset="1" stop-color="#FF6247"/>
+    </linearGradient>
+  </defs>
+  <g transform="translate(54 54) scale(0.84) translate(-55 -53)">
+    <!-- shadows -->
+    <g fill="#0D2C6E" fill-opacity="0.22" transform="translate(0 3)">
+      <path d="M50 29 C38.5 29 31 37.2 31 49 L31 59.5 L25.5 65.5 C24 67.2 25.2 70 27.5 70 L72.5 70 C74.8 70 76 67.2 74.5 65.5 L69 59.5 L69 49 C69 37.2 61.5 29 50 29 Z"/>
+      <path d="M43 72 C43 76.5 46.1 80 50 80 C53.9 80 57 76.5 57 72 Z"/>
+      <circle cx="67" cy="37.5" r="8"/>
+    </g>
+    <path d="M68.5 24.5 A12.5 12.5 0 0 1 80.5 36.5" fill="none" stroke="#0D2C6E" stroke-opacity="0.22" stroke-width="4.5" stroke-linecap="round" transform="translate(0 3)"/>
+    <!-- clapper -->
+    <path d="M43 72 C43 76.5 46.1 80 50 80 C53.9 80 57 76.5 57 72 Z" fill="url(#clapper)"/>
+    <!-- bell -->
+    <path d="M50 29 C38.5 29 31 37.2 31 49 L31 59.5 L25.5 65.5 C24 67.2 25.2 70 27.5 70 L72.5 70 C74.8 70 76 67.2 74.5 65.5 L69 59.5 L69 49 C69 37.2 61.5 29 50 29 Z" fill="url(#bellBody)"/>
+    <!-- badge + sync wave -->
+    <circle cx="67" cy="37.5" r="8" fill="url(#accent)"/>
+    <path d="M68.5 24.5 A12.5 12.5 0 0 1 80.5 36.5" fill="none" stroke="url(#accent)" stroke-width="4.5" stroke-linecap="round"/>
+  </g>
+</svg>

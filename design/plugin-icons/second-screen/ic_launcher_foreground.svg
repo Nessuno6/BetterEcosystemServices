@@ -1,0 +1,32 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 108 108" width="108" height="108">
+  <defs>
+    <linearGradient id="monBody" x1="54" y1="32" x2="54" y2="71" gradientUnits="userSpaceOnUse">
+      <stop offset="0" stop-color="#FFFFFF"/>
+      <stop offset="1" stop-color="#D6F2FF"/>
+    </linearGradient>
+    <linearGradient id="monScreen" x1="54" y1="36" x2="54" y2="67" gradientUnits="userSpaceOnUse">
+      <stop offset="0" stop-color="#E4F7FF"/>
+      <stop offset="1" stop-color="#AEE2FA"/>
+    </linearGradient>
+    <linearGradient id="waves" x1="33" y1="45" x2="56" y2="66" gradientUnits="userSpaceOnUse">
+      <stop offset="0" stop-color="#FFC86B"/>
+      <stop offset="1" stop-color="#FF6547"/>
+    </linearGradient>
+  </defs>
+  <g transform="translate(54 54) scale(0.86) translate(-54 -54)">
+    <!-- shadows -->
+    <g fill="#0A3957" fill-opacity="0.22" transform="translate(0 3)">
+      <rect x="24" y="33" width="60" height="38" rx="6"/>
+      <rect x="41" y="76" width="26" height="5" rx="2.5"/>
+    </g>
+    <!-- monitor frame -->
+    <rect x="24" y="33" width="60" height="38" rx="6" fill="url(#monBody)"/>
+    <rect x="28" y="37" width="52" height="30" rx="3" fill="url(#monScreen)"/>
+    <!-- stand -->
+    <rect x="41" y="76" width="26" height="5" rx="2.5" fill="url(#monBody)"/>
+    <!-- wireless Miracast arcs inside display -->
+    <circle cx="35.5" cy="60.5" r="3" fill="url(#waves)"/>
+    <path d="M35.5 52 A8.5 8.5 0 0 1 44 60.5" fill="none" stroke="url(#waves)" stroke-width="4" stroke-linecap="round"/>
+    <path d="M35.5 44.5 A16 16 0 0 1 51.5 60.5" fill="none" stroke="url(#waves)" stroke-width="4" stroke-linecap="round"/>
+  </g>
+</svg>

@@ -6,6 +6,12 @@ object Changelog {
 
     val releases = listOf(
         Release(
+            "3.3",
+            listOf(
+                "Custom One UI 9 adaptive launcher icons (including themed monochrome icons) for all 6 installable plugins",
+            ),
+        ),
+        Release(
             "3.1",
             listOf(
                 "Connected devices plugin: share battery levels of your devices and their connected accessories (earbuds, watches, mice, keyboards) over encrypted Wi-Fi, Wi-Fi Direct, or Firebase",
