@@ -43,6 +43,8 @@ object OneUiDuration {
     const val Dialog = 300
     const val RecoilPress = 100
     const val RecoilRelease = 350
+    const val NavIconAnim = 350
+    const val TabSwitch = 300
     const val Short = 150
     const val Default = 220
     const val Switch = 250

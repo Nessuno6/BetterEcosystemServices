@@ -62,6 +62,8 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.compositionLocalOf
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -81,7 +83,10 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.RectangleShape
 import androidx.compose.ui.graphics.Shape
 import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.graphics.TransformOrigin
 import androidx.compose.ui.graphics.graphicsLayer
+import kotlin.math.PI
+import kotlin.math.sin
 import androidx.compose.ui.layout.boundsInRoot
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.platform.LocalDensity
@@ -1071,19 +1076,73 @@ fun OneUiCheckboxRow(text: String, checked: Boolean, onCheckedChange: (Boolean) 
     }
 }
 
+/** Mandatory semantic icon micro-animation played when moving to a nav item (One UI 9 §4.1). */
+enum class OneUiNavIconMotion {
+    /** Universal fallback: directional settle + subtle scale bloom. */
+    DirectionalNudge,
+    /** Settings, Gear, Tune, Sync, Refresh: clockwise 60° rotation. */
+    Rotate,
+    /** Notifications, Alarm, Bell: damped pendulum swing from top-centre pivot. */
+    Ring,
+    /** Home, Dashboard, Favorites, Health: subtle lift + overshoot scale pop. */
+    Pop,
+    /** Search, Discover, Compass, Developer: quick inspect tilt + subtle scale. */
+    Tilt,
+}
+
 /** A top-level tab; [selectedIcon] (filled variant if available) replaces [icon] while selected. */
 data class OneUiTab(
     val key: String,
     val label: String,
     @DrawableRes val icon: Int,
     @DrawableRes val selectedIcon: Int = icon,
+    val iconMotion: OneUiNavIconMotion = OneUiNavIconMotion.DirectionalNudge,
 )
+
+private fun androidx.compose.ui.graphics.GraphicsLayerScope.applyNavIconMotion(
+    motion: OneUiNavIconMotion,
+    t: Float,
+    dir: Float,
+    vertical: Boolean = false,
+) {
+    if (t == 1f) return
+    val clamped = t.coerceIn(0f, 1f)
+    when (motion) {
+        OneUiNavIconMotion.Rotate -> {
+            rotationZ = -60f * (1f - t)
+        }
+        OneUiNavIconMotion.Ring -> {
+            transformOrigin = TransformOrigin(0.5f, 0.15f)
+            rotationZ = sin(clamped * 3f * PI.toFloat()) * (1f - clamped) * -16f
+        }
+        OneUiNavIconMotion.Pop -> {
+            val s = 0.88f + 0.12f * t
+            scaleX = s
+            scaleY = s
+            translationY = -2.dp.toPx() * sin(clamped * PI.toFloat())
+        }
+        OneUiNavIconMotion.Tilt -> {
+            val arch = sin(clamped * PI.toFloat())
+            rotationZ = -12f * arch
+            val s = 1f + 0.05f * arch
+            scaleX = s
+            scaleY = s
+        }
+        OneUiNavIconMotion.DirectionalNudge -> {
+            val shift = -dir * 3.dp.toPx() * (1f - t)
+            if (vertical) translationY = shift else translationX = shift
+            val s = 0.90f + 0.10f * t
+            scaleX = s
+            scaleY = s
+        }
+    }
+}
 
 /**
  * One UI 9 floating bottom navigation capsule (Rule 2):
  * 56dp tall, 8dp above safe bottom, max 430dp, 4dp inner padding (2dp with ≥5 items),
  * frosted glass, inner 48dp selected capsule with jump+pulse (no sliding indicator),
- * 24dp icon + 10sp label (bold when selected).
+ * 24dp icon with semantic switch micro-animation + 10sp label (bold when selected).
  */
 @Composable
 fun OneUiBottomBar(
@@ -1102,6 +1161,18 @@ fun OneUiBottomBar(
         else -> OneUiDimens.BottomNavItemTypical
     }.coerceIn(OneUiDimens.BottomNavItemMin, OneUiDimens.BottomNavItemMax)
 
+    val selectedIndex = tabs.indexOfFirst { it.key == selected }.coerceAtLeast(0)
+    val prevIndexRef = remember { mutableIntStateOf(selectedIndex) }
+    val travelDirRef = remember { mutableFloatStateOf(1f) }
+    val switchTick = remember { mutableIntStateOf(0) }
+    LaunchedEffect(selectedIndex) {
+        if (selectedIndex != prevIndexRef.intValue) {
+            travelDirRef.floatValue = if (selectedIndex > prevIndexRef.intValue) 1f else -1f
+            prevIndexRef.intValue = selectedIndex
+            switchTick.intValue++
+        }
+    }
+
     Box(
         modifier
             .navigationBarsPadding()
@@ -1119,10 +1190,22 @@ fun OneUiBottomBar(
             tabs.forEach { tab ->
                 val isSelected = tab.key == selected
                 val pulse = remember { Animatable(0f) }
+                val iconAnim = remember { Animatable(1f) }
+                val itemDir = remember { mutableFloatStateOf(1f) }
                 LaunchedEffect(isSelected) {
                     if (isSelected) {
                         pulse.snapTo(1f)
                         pulse.animateTo(0f, tween(OneUiDuration.RecoilRelease, easing = OneUiEasing.Default))
+                    }
+                }
+                LaunchedEffect(switchTick.intValue) {
+                    if (isSelected && switchTick.intValue > 0) {
+                        itemDir.floatValue = travelDirRef.floatValue
+                        iconAnim.snapTo(0f)
+                        val easing = if (tab.iconMotion == OneUiNavIconMotion.Pop) OneUiEasing.Overshoot else OneUiEasing.Default
+                        iconAnim.animateTo(1f, tween(OneUiDuration.NavIconAnim, easing = easing))
+                    } else if (!isSelected) {
+                        iconAnim.snapTo(1f)
                     }
                 }
                 Box(
@@ -1159,7 +1242,11 @@ fun OneUiBottomBar(
                             painterResource(if (isSelected) tab.selectedIcon else tab.icon),
                             contentDescription = tab.label,
                             tint = c.text,
-                            modifier = Modifier.size(OneUiDimens.IconSize),
+                            modifier = Modifier
+                                .size(OneUiDimens.IconSize)
+                                .graphicsLayer {
+                                    applyNavIconMotion(tab.iconMotion, iconAnim.value, itemDir.floatValue, vertical = false)
+                                },
                         )
                         Spacer(Modifier.height(2.dp))
                         Text(
@@ -1198,6 +1285,18 @@ fun OneUiNavRail(
         label = "drawerWidth",
     )
 
+    val selectedIndex = tabs.indexOfFirst { it.key == selected }.coerceAtLeast(0)
+    val prevIndexRef = remember { mutableIntStateOf(selectedIndex) }
+    val travelDirRef = remember { mutableFloatStateOf(1f) }
+    val switchTick = remember { mutableIntStateOf(0) }
+    LaunchedEffect(selectedIndex) {
+        if (selectedIndex != prevIndexRef.intValue) {
+            travelDirRef.floatValue = if (selectedIndex > prevIndexRef.intValue) 1f else -1f
+            prevIndexRef.intValue = selectedIndex
+            switchTick.intValue++
+        }
+    }
+
     Column(
         modifier
             .fillMaxHeight()
@@ -1230,6 +1329,18 @@ fun OneUiNavRail(
                 animationSpec = tween(OneUiDuration.Short, easing = OneUiEasing.Default),
                 label = "drawerItem",
             )
+            val iconAnim = remember { Animatable(1f) }
+            val itemDir = remember { mutableFloatStateOf(1f) }
+            LaunchedEffect(switchTick.intValue) {
+                if (isSelected && switchTick.intValue > 0) {
+                    itemDir.floatValue = travelDirRef.floatValue
+                    iconAnim.snapTo(0f)
+                    val easing = if (tab.iconMotion == OneUiNavIconMotion.Pop) OneUiEasing.Overshoot else OneUiEasing.Default
+                    iconAnim.animateTo(1f, tween(OneUiDuration.NavIconAnim, easing = easing))
+                } else if (!isSelected) {
+                    iconAnim.snapTo(1f)
+                }
+            }
             Row(
                 Modifier
                     .fillMaxWidth()
@@ -1248,7 +1359,11 @@ fun OneUiNavRail(
                     painterResource(if (isSelected) tab.selectedIcon else tab.icon),
                     contentDescription = tab.label,
                     tint = c.text,
-                    modifier = Modifier.size(OneUiDimens.IconSize),
+                    modifier = Modifier
+                        .size(OneUiDimens.IconSize)
+                        .graphicsLayer {
+                            applyNavIconMotion(tab.iconMotion, iconAnim.value, itemDir.floatValue, vertical = true)
+                        },
                 )
                 if (expanded) {
                     Spacer(Modifier.width(16.dp))

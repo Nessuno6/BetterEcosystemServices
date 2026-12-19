@@ -107,6 +107,7 @@ import com.deangelis.notificationsync.ui.GroupDivider
 import com.deangelis.notificationsync.ui.LocalBottomBarInset
 import com.deangelis.notificationsync.ui.LocalScrollTarget
 import com.deangelis.notificationsync.ui.OneUiBottomBar
+import com.deangelis.notificationsync.ui.OneUiNavIconMotion
 import com.deangelis.notificationsync.ui.OneUiNavRail
 import com.deangelis.notificationsync.ui.OneUiTab
 import com.deangelis.notificationsync.ui.OneUiButton
@@ -265,19 +266,19 @@ private fun LockScreen(tick: Int) {
  * About. Each service, and each service's settings, is a detail screen below these.
  */
 private val Tabs = listOf(
-    OneUiTab("home", "Home", R.drawable.ic_home, R.drawable.ic_home_filled),
-    OneUiTab("settings", "Settings", R.drawable.ic_settings),
-    OneUiTab("about", "About", R.drawable.ic_about, R.drawable.ic_about_filled),
+    OneUiTab("home", "Home", R.drawable.ic_home, R.drawable.ic_home_filled, OneUiNavIconMotion.Pop),
+    OneUiTab("settings", "Settings", R.drawable.ic_settings, iconMotion = OneUiNavIconMotion.Rotate),
+    OneUiTab("about", "About", R.drawable.ic_about, R.drawable.ic_about_filled, OneUiNavIconMotion.DirectionalNudge),
 )
 
 /** Extra tab shown in the bottom bar once developer options are unlocked. */
-private val DeveloperTab = OneUiTab("developer", "Developer", R.drawable.ic_developer)
+private val DeveloperTab = OneUiTab("developer", "Developer", R.drawable.ic_developer, iconMotion = OneUiNavIconMotion.Tilt)
 
 /** How the screen stack is moving: deeper, back up, or sideways between tabs. */
 private enum class MoveKind { Forward, Back, Tab }
 
 /** A navigation being animated, [from] the screen being left [to] the one being shown. */
-private data class Move(val from: String, val to: String, val kind: MoveKind)
+private data class Move(val from: String, val to: String, val kind: MoveKind, val tabDir: Float = 1f)
 
 @Composable
 private fun App(tick: Int) {
@@ -356,12 +357,17 @@ private fun App(tick: Int) {
         if (kind == MoveKind.Forward) holder.removeState(to)
         if (to == "search" && kind == MoveKind.Forward) searchFrom = from
         moveJob?.cancel()
-        val m = Move(from, to, kind)
+        val tabDir = if (kind == MoveKind.Tab) {
+            val fromIdx = tabs.indexOfFirst { it.key == from }
+            val toIdx = tabs.indexOfFirst { it.key == to }
+            if (toIdx >= fromIdx) 1f else -1f
+        } else 1f
+        val m = Move(from, to, kind, tabDir)
         edge = BackEventCompat.EDGE_LEFT
         move = m
         screen = to
         val duration = when (kind) {
-            MoveKind.Tab -> OneUiDuration.Default
+            MoveKind.Tab -> OneUiDuration.TabSwitch
             MoveKind.Forward -> OneUiDuration.PushEnter
             MoveKind.Back -> OneUiDuration.PopExit
         }
@@ -401,7 +407,12 @@ private fun App(tick: Int) {
         val target = parentOf(from)
         if (target == from) return@PredictiveBackHandler
         val kind = if (isTab(from) && isTab(target)) MoveKind.Tab else MoveKind.Back
-        val m = Move(from, target, kind)
+        val tabDir = if (kind == MoveKind.Tab) {
+            val fromIdx = tabs.indexOfFirst { it.key == from }
+            val toIdx = tabs.indexOfFirst { it.key == target }
+            if (toIdx >= fromIdx) 1f else -1f
+        } else 1f
+        val m = Move(from, target, kind, tabDir)
         moveJob?.cancel()
         moveProgress.snapTo(0f)
         gesture.snapTo(0f)
@@ -419,7 +430,7 @@ private fun App(tick: Int) {
             if (backStack.lastOrNull() == m.to) backStack = backStack.dropLast(1)
             else if (isTab(m.to)) backStack = emptyList()
             // Predictive back already moved the card partway, so commit settles in 250ms (default easing).
-            finish(m, if (kind == MoveKind.Tab) OneUiDuration.Default else OneUiDuration.Switch)
+            finish(m, if (kind == MoveKind.Tab) OneUiDuration.TabSwitch else OneUiDuration.Switch)
         } catch (e: CancellationException) {
             moveJob = navScope.launch {
                 launch { gestureShiftY.animateTo(0f, tween(OneUiDuration.Switch, easing = OneUiEasing.Default)) }
@@ -550,7 +561,7 @@ private fun App(tick: Int) {
                     Box(
                         Modifier
                             .fillMaxSize()
-                            .graphicsLayer { placeLayer(m, s, moveProgress.value, gesture.value, gestureShiftY.value, edge) }
+                            .graphicsLayer { placeLayer(m, s, moveProgress.value, gesture.value, gestureShiftY.value, edge, wide) }
                     ) {
                         CompositionLocalProvider(
                             LocalHazeState provides if (isOutgoing) null else hazeState,
@@ -638,16 +649,30 @@ private fun GraphicsLayerScope.placeLayer(
     gesture: Float,
     shiftY: Float,
     edge: Int,
+    wide: Boolean = false,
 ) {
     if (m == null) return
     val w = size.width
     when (m.kind) {
         MoveKind.Tab -> {
+            // One UI 9 menu-to-menu switch: directional glide + subtle scale + fast-out/smooth-in fade.
+            // Horizontal glide on bottom-bar phones; vertical glide on left-rail tablets.
             val t = (gesture * 0.4f + moveProgress).coerceIn(0f, 1f)
+            val dir = m.tabDir
             if (s == m.to) {
-                alpha = ((t - 0.15f) / 0.85f).coerceIn(0f, 1f)
+                val enterShift = dir * 36.dp.toPx() * (1f - t)
+                if (wide) translationY = enterShift else translationX = enterShift
+                val sc = 0.985f + 0.015f * t
+                scaleX = sc
+                scaleY = sc
+                alpha = ((t - 0.08f) / 0.62f).coerceIn(0f, 1f)
             } else {
-                alpha = (1f - t * 2.5f).coerceIn(0f, 1f)
+                val exitShift = -dir * 28.dp.toPx() * t
+                if (wide) translationY = exitShift else translationX = exitShift
+                val sc = 1f - 0.015f * t
+                scaleX = sc
+                scaleY = sc
+                alpha = (1f - t * 2.4f).coerceIn(0f, 1f)
             }
         }
         MoveKind.Forward -> if (s == m.to) {
