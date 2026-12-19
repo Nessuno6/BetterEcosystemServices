@@ -6,6 +6,13 @@ object Changelog {
 
     val releases = listOf(
         Release(
+            "3.1",
+            listOf(
+                "Connected devices plugin: share battery levels of your devices and their connected accessories (earbuds, watches, mice, keyboards) over encrypted Wi-Fi, Wi-Fi Direct, or Firebase",
+                "Built-in bridge for BentoBar so its Device batteries widget and bar item use Better Ecosystem Services directly",
+            ),
+        ),
+        Release(
             "3.0",
             listOf(
                 "Works with your PC: pair Better Ecosystem Services for Windows to get your notifications there",

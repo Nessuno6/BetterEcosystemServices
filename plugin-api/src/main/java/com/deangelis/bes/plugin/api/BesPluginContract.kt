@@ -65,6 +65,13 @@ object BesPluginContract {
             packageName = "com.deangelis.betterecosystemservices.plugin.storage",
             assetName = "bes-plugin-storage.apk",
             description = "Browse and transfer files across your devices over encrypted local Wi-Fi.",
+        ),
+        ConnectedDevices(
+            id = "connected_devices",
+            displayName = "Connected devices",
+            packageName = "com.deangelis.betterecosystemservices.plugin.connecteddevices",
+            assetName = "bes-plugin-connected-devices.apk",
+            description = "Share battery levels of your devices and connected accessories across your paired devices.",
         );
 
         companion object {

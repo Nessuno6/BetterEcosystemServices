@@ -32,7 +32,8 @@ jobs:
             :plugin-calendar:assembleDebug \
             :plugin-sharing:assembleDebug \
             :plugin-second-screen:assembleDebug \
-            :plugin-storage:assembleDebug
+            :plugin-storage:assembleDebug \
+            :plugin-connected-devices:assembleDebug
 
       - name: Package release assets and manifest.json
         run: |
@@ -43,6 +44,7 @@ jobs:
           cp plugin-sharing/build/outputs/apk/debug/plugin-sharing-debug.apk release-assets/bes-plugin-sharing.apk
           cp plugin-second-screen/build/outputs/apk/debug/plugin-second-screen-debug.apk release-assets/bes-plugin-second-screen.apk
           cp plugin-storage/build/outputs/apk/debug/plugin-storage-debug.apk release-assets/bes-plugin-storage.apk
+          cp plugin-connected-devices/build/outputs/apk/debug/plugin-connected-devices-debug.apk release-assets/bes-plugin-connected-devices.apk
 
           python3 - << 'EOF'
           import hashlib, json, os, re
@@ -64,6 +66,7 @@ jobs:
               "sharing": "bes-plugin-sharing.apk",
               "second_screen": "bes-plugin-second-screen.apk",
               "files": "bes-plugin-storage.apk",
+              "connected_devices": "bes-plugin-connected-devices.apk",
           }
           manifest = {
               "versionCode": ver_code,

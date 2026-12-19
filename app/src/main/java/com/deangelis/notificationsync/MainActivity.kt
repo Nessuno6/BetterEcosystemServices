@@ -461,6 +461,12 @@ private fun App(tick: Int) {
             "sharing" -> ScreenSharingScreen(tick, onBack = ::back, onOpenSettings = { navigate("set_sharing") })
             "second_screen" -> SecondScreenScreen(tick, onBack = ::back, onOpenSettings = { navigate("set_second_screen") })
             "files" -> FilesScreen(tick, onBack = ::back, onOpenSettings = { navigate("set_files") })
+            "connected_devices" -> ConnectedDevicesScreen(
+                tick,
+                onBack = ::back,
+                onOpenSettings = { navigate("set_connected_devices") },
+                onOpenGeneral = { navigate("set_general") },
+            )
 
             // Settings
             "search" -> SearchScreen(devOptions, onBack = ::back, onOpen = ::openResult)
@@ -474,6 +480,7 @@ private fun App(tick: Int) {
                         Service.Sharing -> navigate("set_sharing")
                         Service.SecondScreen -> navigate("set_second_screen")
                         Service.Files -> navigate("set_files")
+                        Service.ConnectedDevices -> navigate("set_connected_devices")
                     }
                 },
             )
@@ -488,6 +495,7 @@ private fun App(tick: Int) {
             "set_sharing" -> SharingSettingsScreen(tick, onBack = ::back)
             "set_second_screen" -> ReceiverSettingsScreen(onBack = ::back)
             "set_files" -> FilesSettingsScreen(tick, onBack = ::back)
+            "set_connected_devices" -> ConnectedDevicesSettingsScreen(tick, onBack = ::back)
             "devices" -> DevicesScreen(onBack = ::back, onOpenPairing = { navigate("set_general") })
             "networks" -> TrustedNetworksScreen(tick, onBack = ::back)
 

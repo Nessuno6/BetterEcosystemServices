@@ -20,6 +20,8 @@
     <uses-permission
         android:name="android.permission.NEARBY_WIFI_DEVICES"
         android:usesPermissionFlags="neverForLocation" />
+    <!-- Connected devices plugin: read connected Bluetooth accessories' battery levels. -->
+    <uses-permission android:name="android.permission.BLUETOOTH_CONNECT" />
     <uses-permission android:name="android.permission.ACCESS_WIFI_STATE" />
     <!-- Screen mirroring: the capture runs as a media-projection foreground service; its sound is
          recorded from what apps play (never the microphone itself), which Android files under RECORD_AUDIO. -->
@@ -62,7 +64,9 @@
         <package android:name="com.deangelis.betterecosystemservices.plugin.sharing" />
         <package android:name="com.deangelis.betterecosystemservices.plugin.secondscreen" />
         <package android:name="com.deangelis.betterecosystemservices.plugin.storage" />
+        <package android:name="com.deangelis.betterecosystemservices.plugin.connecteddevices" />
         <package android:name="com.droid.wayfinder" />
+        <package android:name="com.meridian11.books.bentobar" />
         <intent>
             <action android:name="android.intent.action.MAIN" />
             <category android:name="android.intent.category.LAUNCHER" />
@@ -263,6 +267,12 @@
                 <action android:name="android.content.action.DOCUMENTS_PROVIDER" />
             </intent-filter>
         </provider>
+
+        <!-- Connected devices bridge exposing paired devices' batteries & accessories to BentoBar and companion apps. -->
+        <provider
+            android:name=".BesDevicesProvider"
+            android:authorities="com.deangelis.betterecosystemservices.devices"
+            android:exported="true" />
 
         <!-- Shizuku: an alternative to root for screen mirroring and app casting (runs as the ADB shell). -->
         <provider

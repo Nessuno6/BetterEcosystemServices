@@ -96,6 +96,12 @@ enum class Service(
             "internal storage; app-private folders (Android/data and Android/obb) stay private.",
         available = true,
     ),
+    ConnectedDevices(
+        "connected_devices", "Connected devices", R.drawable.ic_connected_devices,
+        "See your other devices' battery levels and connected accessories — earbuds, watches, mice and " +
+            "keyboards — over the same encrypted link. Works automatically with BentoBar.",
+        available = true,
+    ),
 }
 
 /** One UI 9 omits trailing chevrons on standard drill-down list rows. */
@@ -183,6 +189,7 @@ internal fun HomeScreen(tick: Int, onOpen: (Service) -> Unit, onOpenGeneral: () 
     val pcs = peers.values.filter { it.pc && it.active }
     val pcOnline = pcs.firstOrNull { status.via(it.id) != SyncEngine.Via.Offline }
     val waitingForPc by PcOutbox.waiting.collectAsState()
+    val remoteBatteries by ConnectedDevices.remote.collectAsState()
     val installedPlugins by PluginManager.plugins.collectAsState()
     val updater by GitHubUpdater.state.collectAsState()
     val scope = rememberCoroutineScope()
@@ -343,6 +350,16 @@ internal fun HomeScreen(tick: Int, onOpen: (Service) -> Unit, onOpenGeneral: () 
                     SyncPrefs.storageShare(ctx) -> "Browse files · this device is shared" to c.primary
                     else -> "Browse files between your devices" to c.primary
                 }
+                Service.ConnectedDevices -> when {
+                    !paired -> "Not paired" to c.textSecondary
+                    paused -> "Connections paused" to c.textSecondary
+                    remoteBatteries.isNotEmpty() -> {
+                        val n = remoteBatteries.size
+                        "$n ${if (n == 1) "device" else "devices"} reporting batteries" to c.primary
+                    }
+                    SyncPrefs.connectedDevicesShare(ctx) -> "On · sharing this device's batteries" to c.primary
+                    else -> "Receiving only · not sharing this device's battery" to c.textSecondary
+                }
             }
             OneUiRow(
                 title = s.title,
@@ -427,6 +444,7 @@ internal fun SettingsHomeScreen(onOpenGeneral: () -> Unit, onOpen: (Service) -> 
                                 Service.Sharing -> "Picture quality, sound, remote control"
                                 Service.SecondScreen -> "Resolution, scaling, picture"
                                 Service.Files -> "Share this device, browse others"
+                                Service.ConnectedDevices -> "Battery sharing, Bluetooth accessories"
                             },
                             leading = { ServiceIcon(s.icon, enabled = true) },
                             onClick = { onOpen(s) },

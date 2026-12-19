@@ -1,0 +1,35 @@
+<?xml version="1.0" encoding="utf-8"?>
+<manifest xmlns:android="http://schemas.android.com/apk/res/android">
+
+    <uses-permission android:name="com.deangelis.betterecosystemservices.permission.PLUGIN_IPC" />
+    <uses-permission android:name="android.permission.BLUETOOTH_CONNECT" />
+
+    <queries>
+        <package android:name="com.deangelis.betterecosystemservices" />
+    </queries>
+
+    <application
+        android:allowBackup="false"
+        android:label="BES · Connected devices"
+        android:supportsRtl="true">
+        <activity
+            android:name=".ConnectedDevicesPluginActivity"
+            android:exported="true"
+            android:resizeableActivity="true"
+            android:configChanges="screenSize|smallestScreenSize|screenLayout|orientation|keyboardHidden|density|uiMode">
+            <intent-filter>
+                <action android:name="com.deangelis.betterecosystemservices.ACTION_OPEN_PLUGIN" />
+                <category android:name="android.intent.category.DEFAULT" />
+            </intent-filter>
+        </activity>
+
+        <service
+            android:name=".ConnectedDevicesPluginService"
+            android:exported="true"
+            android:permission="com.deangelis.betterecosystemservices.permission.PLUGIN_IPC">
+            <intent-filter>
+                <action android:name="com.deangelis.betterecosystemservices.ACTION_PLUGIN_SERVICE" />
+            </intent-filter>
+        </service>
+    </application>
+</manifest>

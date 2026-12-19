@@ -103,6 +103,7 @@ object PluginManager {
         com.deangelis.notificationsync.Service.Sharing -> BesPluginContract.Plugin.Sharing
         com.deangelis.notificationsync.Service.SecondScreen -> BesPluginContract.Plugin.SecondScreen
         com.deangelis.notificationsync.Service.Files -> BesPluginContract.Plugin.Storage
+        com.deangelis.notificationsync.Service.ConnectedDevices -> BesPluginContract.Plugin.ConnectedDevices
     }
 
     fun stateOf(service: com.deangelis.notificationsync.Service): InstalledPlugin? =
@@ -121,6 +122,7 @@ object PluginManager {
             "sharing", "set_sharing" -> BesPluginContract.Plugin.Sharing
             "second_screen", "set_second_screen" -> BesPluginContract.Plugin.SecondScreen
             "files", "set_files" -> BesPluginContract.Plugin.Storage
+            "connected_devices", "set_connected_devices" -> BesPluginContract.Plugin.ConnectedDevices
             else -> return true
         }
         return _plugins.value[plugin]?.installed == true

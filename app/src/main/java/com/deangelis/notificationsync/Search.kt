@@ -25,10 +25,10 @@ internal class SearchEntry(
 
 /** Detail screens and the screen each one returns to; the tabs (home, settings, about, developer) have none. */
 internal fun parentRoute(s: String): String = when (s) {
-    "notifications", "calendar", "sharing", "second_screen", "files" -> "home"
+    "notifications", "calendar", "sharing", "second_screen", "files", "connected_devices" -> "home"
     "apps", "persistent", "history" -> "notifications"
     "summaries", "review", "ask" -> "calendar"
-    "set_general", "set_notifications", "set_calendar", "set_sharing", "set_second_screen", "set_files" -> "settings"
+    "set_general", "set_notifications", "set_calendar", "set_sharing", "set_second_screen", "set_files", "set_connected_devices" -> "settings"
     "devices", "networks" -> "set_general"
     "intro", "changelog" -> "about"
     "dev_general", "dev_notifications", "dev_calendar" -> "developer"
@@ -54,6 +54,7 @@ internal object SettingsSearch {
         "sharing" to "Screen sharing",
         "second_screen" to "Second screen",
         "files" to "Storage",
+        "connected_devices" to "Connected devices",
         "apps" to "Apps to sync",
         "persistent" to "Persistent notifications",
         "history" to "History",
@@ -66,6 +67,7 @@ internal object SettingsSearch {
         "set_sharing" to "Screen sharing",
         "set_second_screen" to "Second screen",
         "set_files" to "Storage",
+        "set_connected_devices" to "Connected devices",
         "devices" to "Devices",
         "networks" to "Trusted networks",
         "intro" to "How it works",
@@ -111,6 +113,10 @@ internal object SettingsSearch {
             summary = "Browse another device's files and move them either way",
             keywords = "files, file manager, browse files, transfer files, documents, folders, file, archivio, memoria, " +
                 "sfoglia file, trasferisci file, documenti, cartelle"),
+        entry("connected_devices_service", "Connected devices", "connected_devices",
+            summary = "See battery levels of your paired devices and their accessories",
+            keywords = "battery, batteries, earbuds, buds, watch, accessories, bluetooth, bentobar, batteria, batterie, " +
+                "auricolari, orologio, dispositivi connessi"),
 
         // Notification sync
         entry("apps_to_sync", "Apps to sync", "apps",
@@ -307,6 +313,12 @@ internal object SettingsSearch {
         entry("all_files", "All files access", "set_files", item = "share",
             summary = "Needed to share this device's files",
             keywords = "all files, storage permission, manage files, accesso a tutti i file, permesso archivio"),
+        entry("set_connected_devices", "Connected devices", "set_connected_devices",
+            summary = "Battery sharing, Bluetooth accessories",
+            keywords = "connected devices settings, battery sharing settings, impostazioni dispositivi connessi, batteria"),
+        entry("share_connected_devices", "Share this device's batteries", "set_connected_devices", item = "share",
+            summary = "Share this device's battery and connected accessories with paired devices",
+            keywords = "share battery, battery sync, buds battery, watch battery, condividi batteria, batterie"),
 
         // About
         entry("how_it_works", "How it works", "intro",

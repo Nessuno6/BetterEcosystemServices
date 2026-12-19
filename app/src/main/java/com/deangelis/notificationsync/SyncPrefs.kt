@@ -51,6 +51,7 @@ object SyncPrefs {
     private const val KEY_MIRROR_AUDIO = "mirror_audio"
     private const val KEY_PAUSED = "connections_paused"
     private const val KEY_STORAGE_SHARE = "storage_share"
+    private const val KEY_CONNECTED_DEVICES_SHARE = "connected_devices_share"
 
     private fun prefs(c: Context): SharedPreferences =
         c.applicationContext.getSharedPreferences(FILE, Context.MODE_PRIVATE)
@@ -307,6 +308,10 @@ object SyncPrefs {
     /** Let paired devices browse this device's shared storage (Android/data and obb stay private). Off by default. */
     fun storageShare(c: Context): Boolean = prefs(c).getBoolean(KEY_STORAGE_SHARE, false)
     fun setStorageShare(c: Context, v: Boolean) = prefs(c).edit().putBoolean(KEY_STORAGE_SHARE, v).apply()
+
+    /** Share this device's battery and connected accessories with paired devices. On by default once installed. */
+    fun connectedDevicesShare(c: Context): Boolean = prefs(c).getBoolean(KEY_CONNECTED_DEVICES_SHARE, true)
+    fun setConnectedDevicesShare(c: Context, v: Boolean) = prefs(c).edit().putBoolean(KEY_CONNECTED_DEVICES_SHARE, v).apply()
 
     fun showSystemApps(c: Context): Boolean = prefs(c).getBoolean(KEY_SHOW_SYSTEM, false)
     fun setShowSystemApps(c: Context, v: Boolean) = prefs(c).edit().putBoolean(KEY_SHOW_SYSTEM, v).apply()

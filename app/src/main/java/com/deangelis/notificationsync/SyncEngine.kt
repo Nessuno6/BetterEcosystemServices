@@ -203,6 +203,7 @@ object SyncEngine {
             watchStreams()
             watchLocalReach()
             startLanProbe()
+            ConnectedDevices.start(app)
         } catch (e: Exception) {
             Log.e(TAG, "start failed", e)
             _status.update { it.copy(lastError = "Could not start: ${e.message}") }
@@ -235,6 +236,7 @@ object SyncEngine {
         runCatching { directServer?.close() }
         directServer = null
         CloudSync.stop()
+        ConnectedDevices.stop()
         crypto = null
         _status.value = Status(paired = SyncPrefs.secret(app) != null, paused = SyncPrefs.paused(app))
     }
@@ -271,6 +273,7 @@ object SyncEngine {
             _pendingShareRequests.value = emptyMap()
             SyncPrefs.clearPeers(app)
             _peers.value = emptyMap()
+            ConnectedDevices.clearRemote()
         }
         stop()
         start(context)
@@ -316,6 +319,7 @@ object SyncEngine {
         if (id in SyncPrefs.sharedWith(app)) stopSharing(id)
         if (id in Sharing.active.value || id in Sharing.pending.value) cancelShare(id)
         _pendingShareRequests.update { it - id }
+        ConnectedDevices.forgetPeer(id)
     }
 
     private fun isTablet() = app.resources.configuration.smallestScreenWidthDp >= 600
@@ -889,6 +893,7 @@ object SyncEngine {
                 sendSnapshot(to = senderId)
                 sendApps(to = senderId)
                 flushPending(senderId)
+                ConnectedDevices.onPeerHello(senderId)
                 // A PC back after being off: what it missed meanwhile.
                 if (_peers.value[senderId]?.pc == true) PcOutbox.flush(app, senderId)
             }
@@ -937,6 +942,7 @@ object SyncEngine {
                 Mirror.replaceAll(app, senderId, items)
             }
             "fileReq", "fileOffer", "fileDeny", "fileEnd" -> FileShare.onMessage(app, senderId, name, msg)
+            "devices", "devicesReq" -> ConnectedDevices.onMessage(senderId, name, msg)
             // Smart Calendar Sync on a PC: its calendars here, an event to add, change or remove.
             "calList", "calPut", "calDel", "calCheck", "calEvents" -> PhoneCalendar.onMessage(app, senderId, name, msg)
             // Smart Calendar Sync on a PC: the daily summary, or how a calendar update asked from here went.

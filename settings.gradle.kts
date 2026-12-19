@@ -31,4 +31,5 @@ include(
     ":plugin-sharing",
     ":plugin-second-screen",
     ":plugin-storage",
+    ":plugin-connected-devices",
 )
