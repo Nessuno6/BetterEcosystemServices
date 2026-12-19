@@ -27,6 +27,7 @@ jobs:
 
       - name: Build core and plugin APKs
         run: |
+          chmod +x ./gradlew
           ./gradlew :app:assembleDebug \
             :plugin-notifications:assembleDebug \
             :plugin-calendar:assembleDebug \
