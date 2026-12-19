@@ -218,9 +218,11 @@ private fun BatteryEntryRow(
             }
             if (parts.isNotEmpty()) append(" · ").append(parts.joinToString("  "))
         }
-        entry.casePercent?.takeIf { it in 0..100 }?.let { cp ->
-            append(" · Case $cp%")
-            if (entry.caseCharging) append(" ⚡")
+        if (entry.kind != ConnectedDevicesProtocol.Kind.Case) {
+            entry.casePercent?.takeIf { it in 0..100 }?.let { cp ->
+                append(" · Case $cp%")
+                if (entry.caseCharging) append(" ⚡")
+            }
         }
     }
     val c = OneUi.colors
@@ -281,6 +283,7 @@ private fun kindLabel(kind: ConnectedDevicesProtocol.Kind): String = when (kind)
     ConnectedDevicesProtocol.Kind.Pc -> "PC"
     ConnectedDevicesProtocol.Kind.Earbuds -> "Earbuds"
     ConnectedDevicesProtocol.Kind.Headphones -> "Headphones"
+    ConnectedDevicesProtocol.Kind.Case -> "Charging case"
     ConnectedDevicesProtocol.Kind.Watch -> "Watch"
     ConnectedDevicesProtocol.Kind.Mouse -> "Mouse"
     ConnectedDevicesProtocol.Kind.Keyboard -> "Keyboard"

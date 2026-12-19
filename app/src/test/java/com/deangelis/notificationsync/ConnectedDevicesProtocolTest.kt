@@ -86,6 +86,35 @@ class ConnectedDevicesProtocolTest {
     }
 
     @Test
+    fun mergePeripheralsKeepsWatchAndStandaloneCaseWhileRefreshingStaleBudsPercent() {
+        val native = listOf(
+            ConnectedDevicesProtocol.Entry(ConnectedDevicesProtocol.Kind.Headphones, "Francesco's Buds4 Pro", 55),
+        )
+        val pushed = listOf(
+            ConnectedDevicesProtocol.Entry(
+                ConnectedDevicesProtocol.Kind.Earbuds,
+                "Francesco's Buds4 Pro",
+                60,
+                ears = 60 to 60,
+                casePercent = 84,
+            ),
+            ConnectedDevicesProtocol.Entry(ConnectedDevicesProtocol.Kind.Watch, "Francesco's Watch7", 97),
+            ConnectedDevicesProtocol.Entry(ConnectedDevicesProtocol.Kind.Case, "Other Buds", 72, casePercent = 72),
+        )
+
+        val merged = ConnectedDevicesProtocol.mergePeripherals(native, pushed, pushedIsRecent = false)
+        assertEquals(3, merged.size)
+        assertEquals(ConnectedDevicesProtocol.Kind.Earbuds, merged[0].kind)
+        assertEquals(55, merged[0].percent)
+        assertEquals(84, merged[0].casePercent)
+        assertEquals("Francesco's Watch7", merged[1].name)
+        assertEquals(97, merged[1].percent)
+        assertEquals(ConnectedDevicesProtocol.Kind.Case, merged[2].kind)
+        assertEquals("Other Buds", merged[2].name)
+        assertEquals(72, merged[2].percent)
+    }
+
+    @Test
     fun freshnessWindowRespectsMaxAge() {
         val now = 1_000_000L
         assertTrue(ConnectedDevicesProtocol.isFresh(now - 60_000L, now))

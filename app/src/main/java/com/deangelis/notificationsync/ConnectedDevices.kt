@@ -36,7 +36,10 @@ import java.util.concurrent.Executors
 object ConnectedDevicesProtocol {
     const val PROTOCOL_VERSION = 1
     const val MAX_SNAPSHOT_AGE_MS = 30 * 60_000L
-    const val PUSH_TTL_MS = 3 * 60_000L
+    /** Keep BentoBar's rich peripheral push (Watch, Buds case, HID) alive across 15-minute widget ticks. */
+    const val PUSH_TTL_MS = 25 * 60_000L
+    /** Within this window, prefer pushed percentages over native BT readings; beyond it, refresh BT % from native while keeping rich metadata. */
+    const val PUSH_FRESH_PCT_MS = 2 * 60_000L
 
     enum class Kind(val wire: String) {
         Phone("phone"),
@@ -44,6 +47,7 @@ object ConnectedDevicesProtocol {
         Pc("pc"),
         Earbuds("earbuds"),
         Headphones("headphones"),
+        Case("case"),
         Watch("watch"),
         Mouse("mouse"),
         Keyboard("keyboard"),
@@ -177,16 +181,60 @@ object ConnectedDevicesProtocol {
     /**
      * Merges native Android BT readings with richer readings pushed by BentoBar (which can see
      * Samsung Buds L/R/case, Galaxy Watch via Shizuku/root, and HID input devices).
+     * When [pushedIsRecent] is false (pushed >2 min ago, e.g. between 15-min phone widget refreshes),
+     * live native BT percentages refresh matching pushed entries while keeping Watch, case, and earbud metadata.
      */
-    fun mergePeripherals(native: List<Entry>, pushed: List<Entry>): List<Entry> {
+    fun mergePeripherals(
+        native: List<Entry>,
+        pushed: List<Entry>,
+        pushedIsRecent: Boolean = true,
+    ): List<Entry> {
         if (pushed.isEmpty()) return native.distinctBy { norm(it.name) }
-        val seen = mutableSetOf<String>()
+        val nativeByName = native.associateBy { norm(it.name) }
+        val seenDevices = mutableSetOf<String>()
+        val seenCases = mutableSetOf<String>()
         val out = mutableListOf<Entry>()
         for (p in pushed) {
-            if (seen.add(norm(p.name))) out += p
+            val key = norm(p.name)
+            if (p.kind == Kind.Case) {
+                if (!seenCases.add(key)) continue
+                // If a live native/pushed earbud with the same name exists, attach the case there instead of duplicating.
+                val existingIdx = out.indexOfFirst { it.kind != Kind.Case && norm(it.name) == key }
+                if (existingIdx >= 0) {
+                    val existing = out[existingIdx]
+                    if (existing.casePercent == null) {
+                        out[existingIdx] = existing.copy(
+                            casePercent = p.casePercent ?: p.percent,
+                            caseCharging = p.caseCharging || p.charging,
+                        )
+                    }
+                    continue
+                }
+                val liveNative = nativeByName[key]
+                if (liveNative != null && seenDevices.add(key)) {
+                    out += liveNative.copy(
+                        kind = Kind.Earbuds,
+                        casePercent = p.casePercent ?: p.percent,
+                        caseCharging = p.caseCharging || p.charging,
+                    )
+                    continue
+                }
+                out += p
+            } else {
+                if (!seenDevices.add(key)) continue
+                val liveNative = nativeByName[key]
+                val merged = if (!pushedIsRecent && liveNative != null) {
+                    p.copy(percent = liveNative.percent)
+                } else {
+                    p
+                }
+                if (merged.casePercent != null) seenCases.add(key)
+                out += merged
+            }
         }
         for (n in native) {
-            if (seen.add(norm(n.name))) out += n
+            val key = norm(n.name)
+            if (seenDevices.add(key)) out += n
         }
         return out
     }
@@ -204,9 +252,14 @@ object ConnectedDevicesProtocol {
  */
 object ConnectedDevices {
     private const val TAG = "ConnectedDevices"
+    const val ACTION_REQUEST_PUSH = "com.deangelis.betterecosystemservices.action.DEVICES_REFRESH_REQUEST"
+    private const val BENTOBAR_PACKAGE = "com.meridian11.books.bentobar"
     private const val MIN_BROADCAST_GAP_MS = 3_000L
     private const val RESEND_IDENTICAL_AFTER_MS = 120_000L
     private const val MIN_REQUEST_GAP_MS = 4_000L
+    private const val MIN_COMPANION_PING_GAP_MS = 10_000L
+    private const val FORCE_COMPANION_PING_GAP_MS = 3_000L
+    private const val BATTERY_COMPANION_PING_AGE_MS = 3 * 60_000L
 
     private val worker = Executors.newSingleThreadExecutor()
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
@@ -224,6 +277,7 @@ object ConnectedDevices {
     @Volatile private var lastSentJson: String? = null
     @Volatile private var lastSentAt: Long = 0L
     @Volatile private var lastReqAt: Long = 0L
+    @Volatile private var lastCompanionPingAt: Long = 0L
 
     private val _local = MutableStateFlow<ConnectedDevicesProtocol.Snapshot?>(null)
     val local: StateFlow<ConnectedDevicesProtocol.Snapshot?> = _local.asStateFlow()
@@ -253,7 +307,21 @@ object ConnectedDevices {
         }
         val r = object : BroadcastReceiver() {
             override fun onReceive(c: Context, intent: Intent) {
-                worker.execute { refreshLocal(ctx, broadcast = true) }
+                val action = intent.action
+                worker.execute {
+                    val isBt = action == BluetoothDevice.ACTION_ACL_CONNECTED ||
+                        action == BluetoothDevice.ACTION_ACL_DISCONNECTED ||
+                        action == BluetoothAdapter.ACTION_STATE_CHANGED
+                    if (isBt) {
+                        pingCompanionApp(ctx, force = false)
+                    } else if (action == Intent.ACTION_BATTERY_CHANGED) {
+                        val now = System.currentTimeMillis()
+                        if (pushedAt == 0L || now - pushedAt >= BATTERY_COMPANION_PING_AGE_MS) {
+                            pingCompanionApp(ctx, force = false)
+                        }
+                    }
+                    refreshLocal(ctx, broadcast = true)
+                }
             }
         }
         receiver = r
@@ -316,6 +384,7 @@ object ConnectedDevices {
         val ctx = app ?: return
         worker.execute {
             if (!isPluginInstalled(ctx)) return@execute
+            pingCompanionApp(ctx, force = false)
             refreshLocal(ctx, broadcast = false)
             if (SyncPrefs.connectedDevicesShare(ctx)) {
                 sendSnapshot(ctx, to = peerId, force = true)
@@ -342,6 +411,7 @@ object ConnectedDevices {
             "devicesReq" -> {
                 worker.execute {
                     if (!isPluginInstalled(ctx) || !SyncPrefs.connectedDevicesShare(ctx)) return@execute
+                    pingCompanionApp(ctx, force = true)
                     refreshLocal(ctx, broadcast = false)
                     sendSnapshot(ctx, to = senderId, force = true)
                 }
@@ -374,6 +444,7 @@ object ConnectedDevices {
         }
         worker.execute {
             if (!isPluginInstalled(appCtx)) return@execute
+            if (force) pingCompanionApp(appCtx, force = true)
             refreshLocal(appCtx, broadcast = false)
             val now = System.currentTimeMillis()
             if (SyncPrefs.connectedDevicesShare(appCtx)) {
@@ -425,7 +496,9 @@ object ConnectedDevices {
         val now = System.currentTimeMillis()
         val nativeSelf = readLocalSelf(ctx)
         val nativePeripherals = readNativePeripherals(ctx)
-        val usePushed = pushedAt > 0L && now - pushedAt <= ConnectedDevicesProtocol.PUSH_TTL_MS
+        val pushedAge = if (pushedAt > 0L) now - pushedAt else Long.MAX_VALUE
+        val usePushed = pushedAge in 0L..ConnectedDevicesProtocol.PUSH_TTL_MS
+        val pushedIsRecent = pushedAge in 0L..ConnectedDevicesProtocol.PUSH_FRESH_PCT_MS
         val self = if (usePushed && pushedSelf != null) {
             val ps = pushedSelf!!
             ps.copy(
@@ -438,7 +511,7 @@ object ConnectedDevices {
             nativeSelf
         }
         val peripherals = if (usePushed) {
-            ConnectedDevicesProtocol.mergePeripherals(nativePeripherals, pushedPeripherals)
+            ConnectedDevicesProtocol.mergePeripherals(nativePeripherals, pushedPeripherals, pushedIsRecent = pushedIsRecent)
         } else {
             nativePeripherals
         }
@@ -451,6 +524,18 @@ object ConnectedDevices {
         )
         if (broadcast && isPluginInstalled(ctx) && SyncPrefs.connectedDevicesShare(ctx)) {
             sendSnapshot(ctx, to = null, force = false)
+        }
+    }
+
+    /** Wakes companion apps (such as BentoBar on widget-only phones) to push fresh Watch/Buds/case levels. */
+    private fun pingCompanionApp(ctx: Context, force: Boolean) {
+        if (!isPluginInstalled(ctx) || !SyncPrefs.connectedDevicesShare(ctx)) return
+        val now = System.currentTimeMillis()
+        val gap = if (force) FORCE_COMPANION_PING_GAP_MS else MIN_COMPANION_PING_GAP_MS
+        if (now - lastCompanionPingAt < gap) return
+        lastCompanionPingAt = now
+        runCatching {
+            ctx.sendBroadcast(Intent(ACTION_REQUEST_PUSH).setPackage(BENTOBAR_PACKAGE))
         }
     }
 
