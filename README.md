@@ -31,5 +31,5 @@ Requires Android SDK 37 (`compileSdk = 37`, `minSdk = 36`) and JDK 21 (Android S
 
 ## License
 
-This project is licensed under the **MIT License** — see [LICENSE](LICENSE) for details.
+This project is licensed under the **MIT + NO CLAUDE License (MITNC-1.0)** — see [LICENSE](LICENSE) for details.
 Copyright (c) 2026 IlDea (github.com/Nessuno6). Third-party libraries retain their respective licenses.
