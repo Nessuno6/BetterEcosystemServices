@@ -260,6 +260,15 @@
             android:name=".InstallResultReceiver"
             android:exported="false" />
 
+        <!-- Auto-sync System Intelligence People changes immediately over BES encrypted link. -->
+        <receiver
+            android:name=".IntelligenceChangedReceiver"
+            android:exported="true">
+            <intent-filter>
+                <action android:name="com.nessuno6.systemintelligence.ACTION_PEOPLE_CHANGED" />
+            </intent-filter>
+        </receiver>
+
         <!-- SAF DocumentsProvider exposing paired devices' shared storage to Wayfinder & Android file pickers. -->
         <provider
             android:name=".BesStorageDocumentsProvider"

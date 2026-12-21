@@ -1,5 +1,6 @@
 package com.deangelis.notificationsync
 
+import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
@@ -9,7 +10,9 @@ import androidx.core.content.ContextCompat
 import com.deangelis.bes.plugin.api.BesPluginContract
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -45,6 +48,7 @@ object IntelligenceSync {
 
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val lastHelloSyncByPeer = ConcurrentHashMap<String, Long>()
+    private var localChangeJob: Job? = null
 
     private val _state = MutableStateFlow(SyncState())
     val state: StateFlow<SyncState> = _state.asStateFlow()
@@ -78,6 +82,38 @@ object IntelligenceSync {
         scope.launch {
             pushToPeer(ctx, peerId)
             SyncEngine.sendTo(peerId, JSONObject().put("type", "intelligenceReq"))
+        }
+    }
+
+    /**
+     * Triggered by System Intelligence right after renaming, merging, hiding, or resetting people,
+     * or after a face-indexing run finishes. Debounces rapid edits by 3 seconds before pushing.
+     */
+    fun onLocalPeopleChanged(ctx: Context) {
+        val appCtx = ctx.applicationContext
+        if (!isPluginInstalled()) return
+        if (!SyncPrefs.intelligenceSync(appCtx)) return
+        if (SyncEngine.status.value.paused) return
+        if (SyncPrefs.secret(appCtx) == null) return
+        localChangeJob?.cancel()
+        localChangeJob = scope.launch {
+            delay(3_000L)
+            val exported = exportLocalSnapshot(appCtx) ?: return@launch
+            val (json, count) = exported
+            val payload = JSONObject()
+                .put("type", "intelligence")
+                .put("data", json)
+                .put("count", count)
+                .put("ts", System.currentTimeMillis())
+            SyncEngine.send(payload)
+            _state.update {
+                it.copy(
+                    localPeopleCount = count,
+                    lastSyncAtMs = System.currentTimeMillis(),
+                    lastSummary = "Auto-synced $count people after local change",
+                    lastError = "",
+                )
+            }
         }
     }
 
@@ -203,6 +239,15 @@ object IntelligenceSync {
         } catch (t: Throwable) {
             Log.w(TAG, "Import failed", t)
             _state.update { it.copy(lastError = "Sync import failed: ${t.message}") }
+        }
+    }
+}
+
+/** Receives change notifications from System Intelligence to immediately push updates to paired devices. */
+class IntelligenceChangedReceiver : BroadcastReceiver() {
+    override fun onReceive(context: Context, intent: Intent?) {
+        if (intent?.action == "com.nessuno6.systemintelligence.ACTION_PEOPLE_CHANGED") {
+            IntelligenceSync.onLocalPeopleChanged(context)
         }
     }
 }
