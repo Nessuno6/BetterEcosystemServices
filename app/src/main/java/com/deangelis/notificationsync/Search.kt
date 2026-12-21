@@ -25,10 +25,10 @@ internal class SearchEntry(
 
 /** Detail screens and the screen each one returns to; the tabs (home, settings, about, developer) have none. */
 internal fun parentRoute(s: String): String = when (s) {
-    "notifications", "calendar", "sharing", "second_screen", "files", "connected_devices" -> "home"
+    "notifications", "calendar", "sharing", "second_screen", "files", "connected_devices", "intelligence" -> "home"
     "apps", "persistent", "history" -> "notifications"
     "summaries", "review", "ask" -> "calendar"
-    "set_general", "set_notifications", "set_calendar", "set_sharing", "set_second_screen", "set_files", "set_connected_devices" -> "settings"
+    "set_general", "set_notifications", "set_calendar", "set_sharing", "set_second_screen", "set_files", "set_connected_devices", "set_intelligence" -> "settings"
     "devices", "networks" -> "set_general"
     "intro", "changelog" -> "about"
     "dev_general", "dev_notifications", "dev_calendar" -> "developer"
@@ -55,6 +55,7 @@ internal object SettingsSearch {
         "second_screen" to "Second screen",
         "files" to "Storage",
         "connected_devices" to "Connected devices",
+        "intelligence" to "Intelligence sync",
         "apps" to "Apps to sync",
         "persistent" to "Persistent notifications",
         "history" to "History",
@@ -68,6 +69,7 @@ internal object SettingsSearch {
         "set_second_screen" to "Second screen",
         "set_files" to "Storage",
         "set_connected_devices" to "Connected devices",
+        "set_intelligence" to "Intelligence sync",
         "devices" to "Devices",
         "networks" to "Trusted networks",
         "intro" to "How it works",
@@ -319,6 +321,12 @@ internal object SettingsSearch {
         entry("share_connected_devices", "Share this device's batteries", "set_connected_devices", item = "share",
             summary = "Share this device's battery and connected accessories with paired devices",
             keywords = "share battery, battery sync, buds battery, watch battery, condividi batteria, batterie"),
+        entry("set_intelligence", "Intelligence sync", "set_intelligence",
+            summary = "People, relationships, hidden faces & embeddings",
+            keywords = "system intelligence, faces, people sync, embeddings, arcface, volti, persone, sincronizzazione intelligenza"),
+        entry("auto_intelligence_sync", "Auto-sync when devices connect", "set_intelligence", item = "intel-settings",
+            summary = "Exchange people, relationships, hidden faces & face embeddings automatically over your encrypted link",
+            keywords = "intelligence sync, people sync, faces sync, auto sync, sincronizza persone, volti"),
 
         // About
         entry("how_it_works", "How it works", "intro",

@@ -478,6 +478,12 @@ private fun App(tick: Int) {
                 onOpenSettings = { navigate("set_connected_devices") },
                 onOpenGeneral = { navigate("set_general") },
             )
+            "intelligence" -> IntelligenceSyncScreen(
+                tick,
+                onBack = ::back,
+                onOpenSettings = { navigate("set_intelligence") },
+                onOpenGeneral = { navigate("set_general") },
+            )
 
             // Settings
             "search" -> SearchScreen(devOptions, onBack = ::back, onOpen = ::openResult)
@@ -492,6 +498,7 @@ private fun App(tick: Int) {
                         Service.SecondScreen -> navigate("set_second_screen")
                         Service.Files -> navigate("set_files")
                         Service.ConnectedDevices -> navigate("set_connected_devices")
+                        Service.Intelligence -> navigate("set_intelligence")
                     }
                 },
             )
@@ -507,6 +514,7 @@ private fun App(tick: Int) {
             "set_second_screen" -> ReceiverSettingsScreen(onBack = ::back)
             "set_files" -> FilesSettingsScreen(tick, onBack = ::back)
             "set_connected_devices" -> ConnectedDevicesSettingsScreen(tick, onBack = ::back)
+            "set_intelligence" -> IntelligenceSyncSettingsScreen(tick, onBack = ::back)
             "devices" -> DevicesScreen(onBack = ::back, onOpenPairing = { navigate("set_general") })
             "networks" -> TrustedNetworksScreen(tick, onBack = ::back)
 

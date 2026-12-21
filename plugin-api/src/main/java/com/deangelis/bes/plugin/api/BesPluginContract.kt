@@ -72,6 +72,13 @@ object BesPluginContract {
             packageName = "com.deangelis.betterecosystemservices.plugin.connecteddevices",
             assetName = "bes-plugin-connected-devices.apk",
             description = "Share battery levels of your devices and connected accessories across your paired devices.",
+        ),
+        Intelligence(
+            id = "intelligence",
+            displayName = "Intelligence sync",
+            packageName = "com.deangelis.betterecosystemservices.plugin.intelligence",
+            assetName = "bes-plugin-intelligence.apk",
+            description = "Sync System Intelligence people, relationships, hidden faces, and face embeddings across your paired devices.",
         );
 
         companion object {

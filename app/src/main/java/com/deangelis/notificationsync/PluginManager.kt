@@ -104,6 +104,7 @@ object PluginManager {
         com.deangelis.notificationsync.Service.SecondScreen -> BesPluginContract.Plugin.SecondScreen
         com.deangelis.notificationsync.Service.Files -> BesPluginContract.Plugin.Storage
         com.deangelis.notificationsync.Service.ConnectedDevices -> BesPluginContract.Plugin.ConnectedDevices
+        com.deangelis.notificationsync.Service.Intelligence -> BesPluginContract.Plugin.Intelligence
     }
 
     fun stateOf(service: com.deangelis.notificationsync.Service): InstalledPlugin? =
@@ -123,6 +124,7 @@ object PluginManager {
             "second_screen", "set_second_screen" -> BesPluginContract.Plugin.SecondScreen
             "files", "set_files" -> BesPluginContract.Plugin.Storage
             "connected_devices", "set_connected_devices" -> BesPluginContract.Plugin.ConnectedDevices
+            "intelligence", "set_intelligence" -> BesPluginContract.Plugin.Intelligence
             else -> return true
         }
         return _plugins.value[plugin]?.installed == true

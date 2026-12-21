@@ -894,6 +894,7 @@ object SyncEngine {
                 sendApps(to = senderId)
                 flushPending(senderId)
                 ConnectedDevices.onPeerHello(senderId)
+                IntelligenceSync.onPeerHello(app, senderId)
                 // A PC back after being off: what it missed meanwhile.
                 if (_peers.value[senderId]?.pc == true) PcOutbox.flush(app, senderId)
             }
@@ -943,6 +944,7 @@ object SyncEngine {
             }
             "fileReq", "fileOffer", "fileDeny", "fileEnd" -> FileShare.onMessage(app, senderId, name, msg)
             "devices", "devicesReq" -> ConnectedDevices.onMessage(senderId, name, msg)
+            "intelligence", "intelligenceReq" -> IntelligenceSync.onMessage(app, senderId, name, msg)
             // Smart Calendar Sync on a PC: its calendars here, an event to add, change or remove.
             "calList", "calPut", "calDel", "calCheck", "calEvents" -> PhoneCalendar.onMessage(app, senderId, name, msg)
             // Smart Calendar Sync on a PC: the daily summary, or how a calendar update asked from here went.

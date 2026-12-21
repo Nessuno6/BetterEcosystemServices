@@ -32,4 +32,5 @@ include(
     ":plugin-second-screen",
     ":plugin-storage",
     ":plugin-connected-devices",
+    ":plugin-intelligence",
 )

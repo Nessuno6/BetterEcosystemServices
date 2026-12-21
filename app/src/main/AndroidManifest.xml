@@ -22,6 +22,8 @@
         android:usesPermissionFlags="neverForLocation" />
     <!-- Connected devices plugin: read connected Bluetooth accessories' battery levels. -->
     <uses-permission android:name="android.permission.BLUETOOTH_CONNECT" />
+    <!-- Intelligence sync plugin: sync System Intelligence people & face embeddings across paired devices. -->
+    <uses-permission android:name="com.nessuno6.systemintelligence.permission.ACCESS_INDEXED_FILES" />
     <uses-permission android:name="android.permission.ACCESS_WIFI_STATE" />
     <!-- Screen mirroring: the capture runs as a media-projection foreground service; its sound is
          recorded from what apps play (never the microphone itself), which Android files under RECORD_AUDIO. -->
@@ -65,6 +67,8 @@
         <package android:name="com.deangelis.betterecosystemservices.plugin.secondscreen" />
         <package android:name="com.deangelis.betterecosystemservices.plugin.storage" />
         <package android:name="com.deangelis.betterecosystemservices.plugin.connecteddevices" />
+        <package android:name="com.deangelis.betterecosystemservices.plugin.intelligence" />
+        <package android:name="com.nessuno6.systemintelligence" />
         <package android:name="com.droid.wayfinder" />
         <package android:name="com.meridian11.books.bentobar" />
         <intent>

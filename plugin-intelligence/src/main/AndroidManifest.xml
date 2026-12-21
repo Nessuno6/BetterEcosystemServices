@@ -1,0 +1,38 @@
+<?xml version="1.0" encoding="utf-8"?>
+<manifest xmlns:android="http://schemas.android.com/apk/res/android">
+
+    <uses-permission android:name="com.deangelis.betterecosystemservices.permission.PLUGIN_IPC" />
+    <uses-permission android:name="com.nessuno6.systemintelligence.permission.ACCESS_INDEXED_FILES" />
+
+    <queries>
+        <package android:name="com.deangelis.betterecosystemservices" />
+        <package android:name="com.nessuno6.systemintelligence" />
+    </queries>
+
+    <application
+        android:allowBackup="false"
+        android:icon="@mipmap/ic_launcher"
+        android:label="BES · Intelligence sync"
+        android:roundIcon="@mipmap/ic_launcher_round"
+        android:supportsRtl="true">
+        <activity
+            android:name=".IntelligencePluginActivity"
+            android:exported="true"
+            android:resizeableActivity="true"
+            android:configChanges="screenSize|smallestScreenSize|screenLayout|orientation|keyboardHidden|density|uiMode">
+            <intent-filter>
+                <action android:name="com.deangelis.betterecosystemservices.ACTION_OPEN_PLUGIN" />
+                <category android:name="android.intent.category.DEFAULT" />
+            </intent-filter>
+        </activity>
+
+        <service
+            android:name=".IntelligencePluginService"
+            android:exported="true"
+            android:permission="com.deangelis.betterecosystemservices.permission.PLUGIN_IPC">
+            <intent-filter>
+                <action android:name="com.deangelis.betterecosystemservices.ACTION_PLUGIN_SERVICE" />
+            </intent-filter>
+        </service>
+    </application>
+</manifest>

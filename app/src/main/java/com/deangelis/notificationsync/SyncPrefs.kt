@@ -52,6 +52,7 @@ object SyncPrefs {
     private const val KEY_PAUSED = "connections_paused"
     private const val KEY_STORAGE_SHARE = "storage_share"
     private const val KEY_CONNECTED_DEVICES_SHARE = "connected_devices_share"
+    private const val KEY_INTELLIGENCE_SYNC = "intelligence_sync"
 
     private fun prefs(c: Context): SharedPreferences =
         c.applicationContext.getSharedPreferences(FILE, Context.MODE_PRIVATE)
@@ -312,6 +313,10 @@ object SyncPrefs {
     /** Share this device's battery and connected accessories with paired devices. On by default once installed. */
     fun connectedDevicesShare(c: Context): Boolean = prefs(c).getBoolean(KEY_CONNECTED_DEVICES_SHARE, true)
     fun setConnectedDevicesShare(c: Context, v: Boolean) = prefs(c).edit().putBoolean(KEY_CONNECTED_DEVICES_SHARE, v).apply()
+
+    /** Auto-sync System Intelligence people & face embeddings with paired devices. On by default once installed. */
+    fun intelligenceSync(c: Context): Boolean = prefs(c).getBoolean(KEY_INTELLIGENCE_SYNC, true)
+    fun setIntelligenceSync(c: Context, v: Boolean) = prefs(c).edit().putBoolean(KEY_INTELLIGENCE_SYNC, v).apply()
 
     fun showSystemApps(c: Context): Boolean = prefs(c).getBoolean(KEY_SHOW_SYSTEM, false)
     fun setShowSystemApps(c: Context, v: Boolean) = prefs(c).edit().putBoolean(KEY_SHOW_SYSTEM, v).apply()

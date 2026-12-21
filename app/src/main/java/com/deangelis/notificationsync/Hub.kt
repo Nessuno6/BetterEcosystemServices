@@ -102,6 +102,12 @@ enum class Service(
             "keyboards — over the same encrypted link. Works automatically with BentoBar.",
         available = true,
     ),
+    Intelligence(
+        "intelligence", "Intelligence sync", R.drawable.ic_devices,
+        "Sync System Intelligence people, relationships, hidden faces, and 512-dim ArcFace centroids " +
+            "between your phone and tablet over your encrypted link — zero cloud, zero raw photos.",
+        available = true,
+    ),
 }
 
 /** One UI 9 omits trailing chevrons on standard drill-down list rows. */
@@ -360,6 +366,18 @@ internal fun HomeScreen(tick: Int, onOpen: (Service) -> Unit, onOpenGeneral: () 
                     SyncPrefs.connectedDevicesShare(ctx) -> "On · sharing this device's batteries" to c.primary
                     else -> "Receiving only · not sharing this device's battery" to c.textSecondary
                 }
+                Service.Intelligence -> {
+                    val intel = IntelligenceSync.state.value
+                    when {
+                        !paired -> "Not paired" to c.textSecondary
+                        paused -> "Connections paused" to c.textSecondary
+                        !IntelligenceSync.isSystemIntelligenceInstalled(ctx) -> "Install System Intelligence" to c.textSecondary
+                        intel.lastError.isNotBlank() -> intel.lastError to c.warning
+                        intel.lastSummary.isNotBlank() -> intel.lastSummary to c.primary
+                        SyncPrefs.intelligenceSync(ctx) -> "On · auto-syncing people & embeddings" to c.primary
+                        else -> "Manual sync only" to c.textSecondary
+                    }
+                }
             }
             OneUiRow(
                 title = s.title,
@@ -445,6 +463,7 @@ internal fun SettingsHomeScreen(onOpenGeneral: () -> Unit, onOpen: (Service) -> 
                                 Service.SecondScreen -> "Resolution, scaling, picture"
                                 Service.Files -> "Share this device, browse others"
                                 Service.ConnectedDevices -> "Battery sharing, Bluetooth accessories"
+                                Service.Intelligence -> "People, relationships, hidden faces & embeddings"
                             },
                             leading = { ServiceIcon(s.icon, enabled = true) },
                             onClick = { onOpen(s) },
