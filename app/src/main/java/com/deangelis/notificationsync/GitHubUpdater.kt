@@ -35,6 +35,7 @@ object GitHubUpdater {
         val versionCode: Int,
         val versionName: String,
         val sha256: String?,
+        val minVersionCode: Int = 0,
     )
 
     data class ReleaseInfo(
@@ -70,9 +71,37 @@ object GitHubUpdater {
     }
 
     fun hasPluginUpdate(plugin: BesPluginContract.Plugin): Boolean {
-        val remote = _state.value.release?.plugins?.get(plugin) ?: return false
+        val release = _state.value.release ?: return false
+        val remote = release.plugins[plugin] ?: return false
         val local = PluginManager.plugins.value[plugin] ?: return false
-        return local.installed && remote.versionCode > local.versionCode
+        if (!local.installed) return false
+        if (!local.signatureValid) return true
+        return shouldPromptPluginUpdate(
+            localVersionCode = local.versionCode,
+            remoteVersionCode = remote.versionCode,
+            remoteMinVersionCode = remote.minVersionCode,
+            coreVersionCode = release.core?.versionCode ?: 0,
+        )
+    }
+
+    /**
+     * Plugins are thin permission/IPC wrappers whose features live in BES Core.
+     * Only prompt a plugin update when:
+     * - [remoteMinVersionCode] is set and the installed plugin is older than that minimum, OR
+     * - [remoteMinVersionCode] is not set (legacy manifest) AND the plugin has an independent
+     *   version bump (not just a blanket bump matching [coreVersionCode]).
+     */
+    internal fun shouldPromptPluginUpdate(
+        localVersionCode: Int,
+        remoteVersionCode: Int,
+        remoteMinVersionCode: Int,
+        coreVersionCode: Int,
+    ): Boolean {
+        if (remoteMinVersionCode > 0) {
+            return localVersionCode < remoteMinVersionCode
+        }
+        return remoteVersionCode > localVersionCode &&
+            (coreVersionCode <= 0 || remoteVersionCode != coreVersionCode)
     }
 
     suspend fun checkForUpdates(ctx: Context): ReleaseInfo? = withContext(Dispatchers.IO) {
@@ -122,6 +151,7 @@ object GitHubUpdater {
                             versionCode = po?.optInt("versionCode", fallbackVerCode) ?: fallbackVerCode,
                             versionName = po?.optString("versionName", fallbackVerName) ?: fallbackVerName,
                             sha256 = po?.optString("sha256")?.takeIf { it.isNotBlank() },
+                            minVersionCode = po?.optInt("minVersionCode", 0) ?: 0,
                         ),
                     )
                 }
