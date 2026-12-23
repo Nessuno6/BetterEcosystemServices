@@ -39,6 +39,7 @@
         <package android:name="com.deangelis.betterecosystemservices.plugin.connecteddevices" />
         <package android:name="com.deangelis.betterecosystemservices.plugin.intelligence" />
         <package android:name="com.nessuno6.systemintelligence" />
+        <package android:name="com.nessuno6.mycollection" />
         <package android:name="com.droid.wayfinder" />
         <package android:name="com.meridian11.books.bentobar" />
     </queries>
@@ -105,6 +106,7 @@
                 <action android:name="com.nessuno6.systemintelligence.ACTION_PEOPLE_CHANGED" />
                 <action android:name="com.nessuno6.systemintelligence.ACTION_NIGHTTIME_SYNC_READY" />
                 <action android:name="com.nessuno6.systemintelligence.ACTION_REQUEST_PEER_OFFLOAD" />
+                <action android:name="com.nessuno6.mycollection.ACTION_COLLECTION_CHANGED" />
             </intent-filter>
         </receiver>
 

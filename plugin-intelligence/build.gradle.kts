@@ -13,8 +13,8 @@ android {
         applicationId = "com.deangelis.betterecosystemservices.plugin.intelligence"
         minSdk = 36
         targetSdk = 37
-        versionCode = 41
-        versionName = "4.0.1"
+        versionCode = 42
+        versionName = "4.1.0"
     }
 
     compileOptions {

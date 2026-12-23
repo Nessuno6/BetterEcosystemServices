@@ -26,6 +26,8 @@ class BesDevicesProvider : ContentProvider() {
         const val METHOD_REFRESH = "refresh"
         const val METHOD_INTEL_PEER_STATUS = "intel_peer_status"
         const val METHOD_INTEL_RUN_LLM = "intel_run_llm"
+        const val METHOD_MC_SYNC_STATUS = "mc_sync_status"
+        const val METHOD_MC_SYNC_NOW = "mc_sync_now"
         const val EXTRA_PAYLOAD = "payload"
         const val EXTRA_OK = "ok"
 
@@ -260,6 +262,31 @@ class BesDevicesProvider : ContentProvider() {
                         putBoolean("no_peer", res.optBoolean("no_peer", false))
                         putString("error", res.optString("error"))
                     }
+                }
+            }
+            METHOD_MC_SYNC_STATUS -> {
+                val res = PluginBus.callPlugin(
+                    ctx, BesPluginContract.Plugin.Intelligence.id, caller,
+                    "mc_sync_status", "{}", timeoutMs = 4_000L,
+                )?.let { runCatching { JSONObject(it) }.getOrNull() }
+                Bundle().apply {
+                    putBoolean(EXTRA_OK, res?.optBoolean("ok", false) == true)
+                    putBoolean("enabled", res?.optBoolean("enabled", false) == true)
+                    putBoolean("syncing", res?.optBoolean("syncing", false) == true)
+                    putLong("last_sync_ms", res?.optLong("last_sync_ms", 0L) ?: 0L)
+                    putString("peer_name", res?.optString("peer_name").orEmpty())
+                    putInt("item_count", res?.optInt("item_count", 0) ?: 0)
+                    putString("summary", res?.optString("summary").orEmpty())
+                }
+            }
+            METHOD_MC_SYNC_NOW -> {
+                val res = PluginBus.callPlugin(
+                    ctx, BesPluginContract.Plugin.Intelligence.id, caller,
+                    "mc_sync_now", "{}", timeoutMs = 6_000L,
+                )?.let { runCatching { JSONObject(it) }.getOrNull() }
+                Bundle().apply {
+                    putBoolean(EXTRA_OK, res?.optBoolean("ok", false) == true)
+                    putString("summary", res?.optString("summary").orEmpty())
                 }
             }
             else -> Bundle().apply { putBoolean(EXTRA_OK, false) }

@@ -7,6 +7,7 @@
     <queries>
         <package android:name="com.deangelis.betterecosystemservices" />
         <package android:name="com.nessuno6.systemintelligence" />
+        <package android:name="com.nessuno6.mycollection" />
     </queries>
 
     <application
@@ -46,6 +47,7 @@
                 <action android:name="com.nessuno6.systemintelligence.ACTION_PEOPLE_CHANGED" />
                 <action android:name="com.nessuno6.systemintelligence.ACTION_NIGHTTIME_SYNC_READY" />
                 <action android:name="com.nessuno6.systemintelligence.ACTION_REQUEST_PEER_OFFLOAD" />
+                <action android:name="com.nessuno6.mycollection.ACTION_COLLECTION_CHANGED" />
             </intent-filter>
         </receiver>
     </application>

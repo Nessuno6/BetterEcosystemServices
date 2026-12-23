@@ -26,17 +26,24 @@ class IntelligencePluginService : BaseBesPluginService() {
 
     override fun searchEntries(): List<PluginSearchEntry> = listOf(
         PluginSearchEntry("Intelligence sync", "Services", "main", "people faces embeddings system intelligence"),
+        PluginSearchEntry("My Collection sync", "Intelligence sync", "main", "collection screenshots notes voice links sync"),
         PluginSearchEntry("Pair compute offload", "Intelligence sync", "settings", "offload screenshot 5g wifi charging tablet llm"),
         PluginSearchEntry("Nighttime scanned data sync", "Intelligence sync", "settings", "overnight index embeddings"),
     )
 
     override fun onPeerHello(peerId: String, peerName: String, isPc: Boolean) {
         IntelligenceSync.onPeerHello(applicationContext, peerId)
+        CollectionSync.onPeerHello(applicationContext, peerId)
     }
 
     override fun onCoreMessage(senderId: String, senderName: String, via: PeerVia, jsonPayload: String) {
         val msg = runCatching { JSONObject(jsonPayload) }.getOrNull() ?: return
-        IntelligenceSync.onMessage(applicationContext, senderId, senderName, msg)
+        val type = msg.optString("t")
+        if (type.startsWith("mc")) {
+            CollectionSync.onMessage(applicationContext, senderId, senderName, via, msg)
+        } else {
+            IntelligenceSync.onMessage(applicationContext, senderId, senderName, msg)
+        }
     }
 
     override fun handlePluginCall(callerPackage: String, method: String, argsJson: String): String {
@@ -92,8 +99,28 @@ class IntelligencePluginService : BaseBesPluginService() {
                     IntelligenceSync.ACTION_SI_PEOPLE_CHANGED -> IntelligenceSync.onLocalPeopleChanged(applicationContext)
                     IntelligenceSync.ACTION_SI_NIGHTTIME_SYNC_READY -> IntelligenceSync.onNighttimeSyncReady(applicationContext)
                     IntelligenceSync.ACTION_SI_REQUEST_PEER_OFFLOAD -> IntelligenceSync.onPeerOffloadRequested(applicationContext, manual = false)
+                    CollectionSync.ACTION_COLLECTION_CHANGED -> CollectionSync.onLocalCollectionChanged(applicationContext)
                 }
                 JSONObject().put("ok", true).toString()
+            }
+            "mc_sync_status" -> {
+                val st = CollectionSync.state.value
+                JSONObject()
+                    .put("ok", true)
+                    .put("enabled", IntelligencePrefs.collectionSync(applicationContext))
+                    .put("syncing", st.isSyncing)
+                    .put("last_sync_ms", st.lastSyncAtMs)
+                    .put("peer_name", st.lastPeerName)
+                    .put("item_count", st.localItemCount)
+                    .put("summary", CollectionSync.statusSummary(applicationContext))
+                    .toString()
+            }
+            "mc_sync_now" -> {
+                val summary = CollectionSync.syncNow(applicationContext)
+                JSONObject()
+                    .put("ok", true)
+                    .put("summary", summary)
+                    .toString()
             }
             else -> JSONObject().put("ok", false).toString()
         }
@@ -130,6 +157,7 @@ class IntelligenceChangedReceiver : BroadcastReceiver() {
             IntelligenceSync.ACTION_SI_PEOPLE_CHANGED -> IntelligenceSync.onLocalPeopleChanged(context)
             IntelligenceSync.ACTION_SI_NIGHTTIME_SYNC_READY -> IntelligenceSync.onNighttimeSyncReady(context)
             IntelligenceSync.ACTION_SI_REQUEST_PEER_OFFLOAD -> IntelligenceSync.onPeerOffloadRequested(context, manual = false)
+            CollectionSync.ACTION_COLLECTION_CHANGED -> CollectionSync.onLocalCollectionChanged(context)
         }
     }
 }

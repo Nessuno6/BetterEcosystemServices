@@ -97,13 +97,15 @@ object BesPluginContract {
             displayName = "Intelligence sync",
             packageName = "com.deangelis.betterecosystemservices.plugin.intelligence",
             assetName = "bes-plugin-intelligence.apk",
-            description = "Sync System Intelligence people, embeddings, nighttime index, and on-demand Wi-Fi/5G peer LLM offload.",
+            description = "Sync System Intelligence, My Collection items, and on-demand Wi-Fi/5G peer LLM offload.",
             defaultMessageTypes = setOf(
                 "intelligence", "intelligenceReq",
                 "intelCap", "intelCapReq",
                 "intelIndexSync", "intelIndexReq",
                 "intelOffloadBatch", "intelOffloadResult", "intelOffloadBusy",
                 "intelLlmReq", "intelLlmRes",
+                "mcManifest", "mcManifestReq", "mcReq",
+                "mcCollection", "mcItem", "mcMediaChunk", "mcDelete",
             ),
         );
 

@@ -44,7 +44,9 @@ internal fun IntelligenceSyncScreen(
     val link = rememberPluginLinkStatus()
     val core by BesCoreClient.state.collectAsState()
     val syncState by IntelligenceSync.state.collectAsState()
+    val mcSyncState by CollectionSync.state.collectAsState()
     val siInstalled = remember(tick) { IntelligenceSync.isSystemIntelligenceInstalled(ctx) }
+    val mcInstalled = remember(tick) { CollectionSync.isMyCollectionInstalled(ctx) }
     var permGranted by remember(tick) { mutableStateOf(IntelligenceSync.hasSystemPermission(ctx)) }
     val permLauncher = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
         permGranted = granted || IntelligenceSync.hasSystemPermission(ctx)
@@ -223,6 +225,51 @@ internal fun IntelligenceSyncScreen(
                     }
                 }
             }
+
+            sectionHeader("My Collection")
+            item(key = "mc-sync") {
+                OneUiGroup {
+                    OneUiRow(
+                        title = "My Collection sync",
+                        summary = when {
+                            !mcInstalled -> "My Collection is not installed on this device"
+                            mcSyncState.lastError.isNotBlank() -> mcSyncState.lastError
+                            mcSyncState.isSyncing -> "Syncing saved items & attachments…"
+                            mcSyncState.lastSummary.isNotBlank() -> mcSyncState.lastSummary
+                            else -> "Auto-syncs every saved screenshot, note, voice memo, link & collection across paired devices"
+                        },
+                        summaryColor = when {
+                            !mcInstalled || mcSyncState.lastError.isNotBlank() -> c.warning
+                            else -> c.primary
+                        },
+                        leading = {
+                            StatusDot(
+                                if (!mcInstalled || mcSyncState.lastError.isNotBlank()) c.warning else c.success,
+                            )
+                        },
+                        trailing = {
+                            if (mcInstalled && !core.paused) {
+                                OneUiTextAction(if (mcSyncState.isSyncing) "Syncing…" else "Sync now") {
+                                    if (!mcSyncState.isSyncing) CollectionSync.syncNow(ctx)
+                                }
+                            }
+                        },
+                        onClick = if (mcInstalled) ({ CollectionSync.openMyCollection(ctx) }) else null,
+                    )
+                    if (mcInstalled && mcSyncState.lastSyncAtMs > 0L) {
+                        GroupDivider(start = 20.dp)
+                        val relTime = DateUtils.getRelativeTimeSpanString(
+                            mcSyncState.lastSyncAtMs,
+                            System.currentTimeMillis(),
+                            DateUtils.MINUTE_IN_MILLIS,
+                        ).toString()
+                        OneUiRow(
+                            title = "Last collection sync",
+                            summary = if (mcSyncState.lastPeerName.isNotBlank()) "$relTime · ${mcSyncState.lastPeerName}" else relTime,
+                        )
+                    }
+                }
+            }
         }
 
         footnote(
@@ -243,6 +290,7 @@ internal fun IntelligenceSyncSettingsScreen(
     var autoSync by remember(tick) { mutableStateOf(IntelligencePrefs.autoSync(ctx)) }
     var nightIndex by remember(tick) { mutableStateOf(IntelligencePrefs.nightIndexSync(ctx)) }
     var peerCompute by remember(tick) { mutableStateOf(IntelligencePrefs.peerCompute(ctx)) }
+    var collectionSync by remember(tick) { mutableStateOf(IntelligencePrefs.collectionSync(ctx)) }
 
     OneUiScreen(
         title = BesPluginContract.Plugin.Intelligence.displayName,
@@ -280,6 +328,16 @@ internal fun IntelligenceSyncSettingsScreen(
                         IntelligencePrefs.setPeerCompute(ctx, peerCompute)
                     },
                     trailing = { OneUiSwitch(peerCompute) },
+                )
+                GroupDivider(start = 20.dp)
+                OneUiRow(
+                    title = "Sync My Collection items",
+                    summary = "Automatically sync every saved screenshot, note, voice memo, link, attachment, and deletion across paired devices",
+                    onClick = {
+                        collectionSync = !collectionSync
+                        IntelligencePrefs.setCollectionSync(ctx, collectionSync)
+                    },
+                    trailing = { OneUiSwitch(collectionSync) },
                 )
             }
         }

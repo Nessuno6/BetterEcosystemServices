@@ -9,6 +9,7 @@ object IntelligencePrefs {
     private const val KEY_AUTO_SYNC = "intelligence_sync"
     private const val KEY_NIGHT_INDEX = "intelligence_night_index"
     private const val KEY_PEER_COMPUTE = "intelligence_peer_compute"
+    private const val KEY_COLLECTION_SYNC = "collection_sync"
 
     private fun prefs(ctx: Context) =
         ctx.applicationContext.getSharedPreferences(FILE, Context.MODE_PRIVATE)
@@ -21,6 +22,9 @@ object IntelligencePrefs {
 
     fun peerCompute(ctx: Context): Boolean = prefs(ctx).getBoolean(KEY_PEER_COMPUTE, true)
     fun setPeerCompute(ctx: Context, v: Boolean) = prefs(ctx).edit().putBoolean(KEY_PEER_COMPUTE, v).apply()
+
+    fun collectionSync(ctx: Context): Boolean = prefs(ctx).getBoolean(KEY_COLLECTION_SYNC, true)
+    fun setCollectionSync(ctx: Context, v: Boolean) = prefs(ctx).edit().putBoolean(KEY_COLLECTION_SYNC, v).apply()
 
     fun migrateFromCoreIfNeeded(ctx: Context) {
         BesCoreClient.importLegacyPrefsOnce(ctx, BesPluginContract.Plugin.Intelligence.id) { json ->
