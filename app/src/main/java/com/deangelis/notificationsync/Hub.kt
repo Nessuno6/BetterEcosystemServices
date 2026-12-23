@@ -451,9 +451,9 @@ internal fun AboutScreen(
                     },
                 )
                 GroupDivider()
-                OneUiRow(title = "Author", summary = "Claude (Anthropic)")
+                OneUiRow(title = "Author", summary = "Francesco De Angelis")
                 GroupDivider()
-                OneUiRow(title = "Co-author", summary = "Francesco De Angelis")
+                OneUiRow(title = "Co-authors", summary = "Antigravity (Google DeepMind) & Claude (Anthropic)")
                 GroupDivider()
                 val updateSummary = when {
                     updater.checking -> "Checking GitHub Releases…"
