@@ -947,7 +947,8 @@ object SyncEngine {
             "intelligence", "intelligenceReq",
             "intelCap", "intelCapReq",
             "intelIndexSync", "intelIndexReq",
-            "intelOffloadBatch", "intelOffloadResult", "intelOffloadBusy" ->
+            "intelOffloadBatch", "intelOffloadResult", "intelOffloadBusy",
+            "intelLlmReq", "intelLlmRes" ->
                 IntelligenceSync.onMessage(app, senderId, name, msg)
             // Smart Calendar Sync on a PC: its calendars here, an event to add, change or remove.
             "calList", "calPut", "calDel", "calCheck", "calEvents" -> PhoneCalendar.onMessage(app, senderId, name, msg)

@@ -8,6 +8,7 @@ import android.database.MatrixCursor
 import android.net.Uri
 import android.os.Bundle
 import androidx.core.net.toUri
+import kotlinx.coroutines.runBlocking
 
 /**
  * Exported ContentProvider bridge for the Connected devices plugin.
@@ -22,8 +23,16 @@ class BesDevicesProvider : ContentProvider() {
 
         const val METHOD_PUSH = "push"
         const val METHOD_REFRESH = "refresh"
+        const val METHOD_INTEL_PEER_STATUS = "intel_peer_status"
+        const val METHOD_INTEL_RUN_LLM = "intel_run_llm"
         const val EXTRA_PAYLOAD = "payload"
         const val EXTRA_OK = "ok"
+
+        private val TRUSTED_INTEL_CALLERS = setOf(
+            "com.nessuno6.systemintelligence",
+            "com.nessuno6.mycollection",
+            "com.deangelis.betterecosystemservices",
+        )
 
         // Cursor extras describing overall BES Connected devices state.
         const val EXTRA_PROTOCOL_VERSION = "protocol_version"
@@ -163,6 +172,59 @@ class BesDevicesProvider : ContentProvider() {
             METHOD_REFRESH -> {
                 ConnectedDevices.requestAll(ctx, force = true)
                 Bundle().apply { putBoolean(EXTRA_OK, true) }
+            }
+            METHOD_INTEL_PEER_STATUS -> {
+                val allowInternet = extras?.getBoolean("allow_internet", true) ?: true
+                val waitMs = extras?.getLong("wait_ms", 0L) ?: 0L
+                val status = runBlocking {
+                    IntelligenceSync.probeChargingLlmPeer(
+                        ctx = ctx,
+                        allowInternet = allowInternet,
+                        waitForRefreshMs = waitMs.coerceIn(0L, 4_000L),
+                    )
+                }
+                Bundle().apply {
+                    putBoolean(EXTRA_OK, true)
+                    putBoolean("plugin_installed", status.pluginInstalled)
+                    putBoolean("paired", status.paired)
+                    putBoolean("has_charging_peer", status.hasChargingPeer)
+                    putString("peer_id", status.peerId)
+                    putString("peer_name", status.peerName)
+                    putString("peer_via", status.peerVia)
+                    putInt("peer_battery", status.peerBattery)
+                    putBoolean("peer_llm_ready", status.peerLlmReady)
+                    putBoolean("local_charging", status.localCharging)
+                }
+            }
+            METHOD_INTEL_RUN_LLM -> {
+                val caller = callingPackage.orEmpty()
+                if (caller !in TRUSTED_INTEL_CALLERS) {
+                    throw SecurityException("Package $caller is not authorized for BES peer LLM offload")
+                }
+                val system = extras?.getString("system").orEmpty()
+                val prompt = arg ?: extras?.getString("prompt").orEmpty()
+                val imageB64 = extras?.getString("image_jpeg_b64")?.takeIf { it.isNotBlank() }
+                val allowInternet = extras?.getBoolean("allow_internet", true) ?: true
+                val timeoutMs = (extras?.getLong("timeout_ms", 70_000L) ?: 70_000L).coerceIn(10_000L, 120_000L)
+                val outcome = runBlocking {
+                    IntelligenceSync.runOnDemandPeerLlm(
+                        ctx = ctx,
+                        system = system,
+                        prompt = prompt,
+                        imageJpegB64 = imageB64,
+                        allowInternet = allowInternet,
+                        timeoutMs = timeoutMs,
+                    )
+                }
+                Bundle().apply {
+                    putBoolean(EXTRA_OK, outcome.ok)
+                    putString("reply", outcome.reply)
+                    putString("model_name", outcome.modelName)
+                    putString("peer_name", outcome.peerName)
+                    putString("peer_via", outcome.via)
+                    putBoolean("no_peer", outcome.noPeer)
+                    putString("error", outcome.error)
+                }
             }
             else -> Bundle().apply { putBoolean(EXTRA_OK, false) }
         }

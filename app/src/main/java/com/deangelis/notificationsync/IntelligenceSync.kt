@@ -73,6 +73,41 @@ object PairComputePlanner {
             )
             .firstOrNull()
     }
+
+    /**
+     * Picks the best reachable charging peer for on-demand LLM offloading (e.g. screenshot analysis).
+     * Works over local Wi-Fi / Wi-Fi Direct AND (when [allowInternet] is true) over the encrypted
+     * CloudSync internet relay (e.g. phone on 5G offloading to a charging tablet at home).
+     */
+    fun selectChargingLlmPeer(
+        peers: Collection<PeerCapability>,
+        linkVia: (peerId: String) -> SyncEngine.Via,
+        allowInternet: Boolean = true,
+        nowMs: Long = System.currentTimeMillis(),
+        maxCapAgeMs: Long = 30 * 60_000L,
+    ): PeerCapability? {
+        return peers
+            .filter { p ->
+                val via = linkVia(p.peerId)
+                val reachable = via == SyncEngine.Via.Lan ||
+                    via == SyncEngine.Via.Direct ||
+                    (allowInternet && via == SyncEngine.Via.Internet)
+                p.charging &&
+                    p.siReady &&
+                    p.peerComputeEnabled &&
+                    reachable &&
+                    (nowMs - p.updatedAtMs) <= maxCapAgeMs
+            }
+            .sortedWith(
+                compareByDescending<PeerCapability> {
+                    val v = linkVia(it.peerId)
+                    v == SyncEngine.Via.Lan || v == SyncEngine.Via.Direct
+                }
+                    .thenByDescending { it.localLlmReady }
+                    .thenByDescending { it.batteryPct },
+            )
+            .firstOrNull()
+    }
 }
 
 /**
@@ -103,6 +138,7 @@ object IntelligenceSync {
     private const val METHOD_EXPORT_RAW_OFFLOAD = "export_raw_for_offload"
     private const val METHOD_ANALYZE_OFFLOAD_BATCH = "analyze_offload_batch"
     private const val METHOD_APPLY_OFFLOAD_RESULT = "apply_offload_result"
+    private const val METHOD_RUN_PEER_LLM_PROMPT = "run_peer_llm_prompt"
 
     const val ACTION_PEOPLE_CHANGED = "com.nessuno6.systemintelligence.ACTION_PEOPLE_CHANGED"
     const val ACTION_NIGHTTIME_SYNC_READY = "com.nessuno6.systemintelligence.ACTION_NIGHTTIME_SYNC_READY"
@@ -129,6 +165,28 @@ object IntelligenceSync {
         val totalOffloadedItems: Int = 0,
         val totalAnalyzedForPeers: Int = 0,
         val peerCapabilities: Map<String, PairComputePlanner.PeerCapability> = emptyMap(),
+    )
+
+    data class PeerLlmStatus(
+        val pluginInstalled: Boolean = false,
+        val paired: Boolean = false,
+        val hasChargingPeer: Boolean = false,
+        val peerId: String = "",
+        val peerName: String = "",
+        val peerVia: String = "offline",
+        val peerBattery: Int = 0,
+        val peerLlmReady: Boolean = false,
+        val localCharging: Boolean = false,
+    )
+
+    data class PeerLlmOutcome(
+        val ok: Boolean,
+        val reply: String = "",
+        val modelName: String = "",
+        val peerName: String = "",
+        val via: String = "",
+        val noPeer: Boolean = false,
+        val error: String = "",
     )
 
     private data class LocalComputeStatus(
@@ -373,6 +431,308 @@ object IntelligenceSync {
                     pendingJobs.remove(jobId)?.complete(msg)
                 }
             }
+            "intelLlmReq" -> {
+                val jobId = msg.optString("jobId")
+                val system = msg.optString("system")
+                val prompt = msg.optString("prompt")
+                val imageB64 = msg.optString("image_jpeg_b64").takeIf { it.isNotBlank() }
+                val requireCharging = msg.optBoolean("require_charging", true)
+                if (jobId.isBlank() || (prompt.isBlank() && imageB64 == null)) return
+                scope.launch {
+                    handleIncomingLlmRequest(
+                        ctx = appCtx,
+                        senderId = senderId,
+                        senderName = senderName,
+                        jobId = jobId,
+                        system = system,
+                        prompt = prompt,
+                        imageJpegB64 = imageB64,
+                        requireCharging = requireCharging,
+                    )
+                }
+            }
+            "intelLlmRes" -> {
+                val jobId = msg.optString("jobId")
+                if (jobId.isNotBlank()) {
+                    pendingJobs.remove(jobId)?.complete(msg)
+                }
+            }
+        }
+    }
+
+    // ─── On-Demand Single-Prompt LLM Offload (Phone Wi-Fi/5G -> Charging Peer) ──
+
+    suspend fun probeChargingLlmPeer(
+        ctx: Context,
+        allowInternet: Boolean = true,
+        waitForRefreshMs: Long = 0L,
+    ): PeerLlmStatus {
+        val appCtx = ctx.applicationContext
+        PluginManager.refresh(appCtx)
+        val pluginInstalled = isPluginInstalled()
+        val paired = SyncPrefs.secret(appCtx) != null && !SyncPrefs.paused(appCtx)
+        val (localCharging, _) = readLocalBattery(appCtx)
+        if (!pluginInstalled || !paired) {
+            return PeerLlmStatus(
+                pluginInstalled = pluginInstalled,
+                paired = paired,
+                localCharging = localCharging,
+            )
+        }
+        SyncEngine.start(appCtx)
+        ConnectedDevices.start(appCtx)
+
+        var worker = findChargingLlmWorker(allowInternet)
+        if (worker == null && waitForRefreshMs > 0L) {
+            SyncEngine.wake()
+            SyncEngine.send(JSONObject().put("t", "intelCapReq"))
+            ConnectedDevices.requestAll(appCtx, force = false)
+            val deadline = System.currentTimeMillis() + waitForRefreshMs
+            while (worker == null && System.currentTimeMillis() < deadline) {
+                delay(200L)
+                worker = findChargingLlmWorker(allowInternet)
+            }
+        }
+        if (worker == null) {
+            return PeerLlmStatus(
+                pluginInstalled = true,
+                paired = true,
+                hasChargingPeer = false,
+                localCharging = localCharging,
+            )
+        }
+        val viaLabel = when (SyncEngine.status.value.via(worker.peerId)) {
+            SyncEngine.Via.Lan -> "lan"
+            SyncEngine.Via.Direct -> "direct"
+            SyncEngine.Via.Internet -> "internet"
+            SyncEngine.Via.Offline -> "offline"
+        }
+        return PeerLlmStatus(
+            pluginInstalled = true,
+            paired = true,
+            hasChargingPeer = true,
+            peerId = worker.peerId,
+            peerName = worker.peerName,
+            peerVia = viaLabel,
+            peerBattery = worker.batteryPct,
+            peerLlmReady = worker.localLlmReady,
+            localCharging = localCharging,
+        )
+    }
+
+    suspend fun runOnDemandPeerLlm(
+        ctx: Context,
+        system: String,
+        prompt: String,
+        imageJpegB64: String? = null,
+        allowInternet: Boolean = true,
+        timeoutMs: Long = 70_000L,
+    ): PeerLlmOutcome {
+        val appCtx = ctx.applicationContext
+        val status = probeChargingLlmPeer(appCtx, allowInternet = allowInternet, waitForRefreshMs = 2_400L)
+        if (!status.pluginInstalled) {
+            return PeerLlmOutcome(ok = false, noPeer = true, error = "BES Intelligence plugin not installed")
+        }
+        if (!status.paired) {
+            return PeerLlmOutcome(ok = false, noPeer = true, error = "Better Ecosystem Services is not paired or is paused")
+        }
+        if (!status.hasChargingPeer || status.peerId.isBlank()) {
+            return PeerLlmOutcome(ok = false, noPeer = true, error = "No charging paired device connected")
+        }
+
+        val jobId = UUID.randomUUID().toString()
+        val deferred = CompletableDeferred<JSONObject>()
+        pendingJobs[jobId] = deferred
+
+        _state.update {
+            it.copy(
+                isOffloading = true,
+                lastOffloadSummary = "Offloading prompt to ${status.peerName} (${status.peerVia})…",
+                lastError = "",
+            )
+        }
+
+        try {
+            val req = JSONObject()
+                .put("t", "intelLlmReq")
+                .put("jobId", jobId)
+                .put("system", system)
+                .put("prompt", prompt)
+                .put("require_charging", true)
+            if (!imageJpegB64.isNullOrBlank()) {
+                req.put("image_jpeg_b64", imageJpegB64)
+            }
+
+            val sentOk = CompletableDeferred<Boolean>()
+            SyncEngine.sendTo(status.peerId, req) { ok -> sentOk.complete(ok) }
+            if (withTimeoutOrNull(12_000L) { sentOk.await() } != true) {
+                pendingJobs.remove(jobId)
+                return PeerLlmOutcome(
+                    ok = false,
+                    noPeer = true,
+                    peerName = status.peerName,
+                    via = status.peerVia,
+                    error = "Could not reach ${status.peerName}",
+                )
+            }
+
+            val reply = withTimeoutOrNull(timeoutMs) { deferred.await() }
+            pendingJobs.remove(jobId)
+            if (reply == null) {
+                return PeerLlmOutcome(
+                    ok = false,
+                    noPeer = true,
+                    peerName = status.peerName,
+                    via = status.peerVia,
+                    error = "Timed out waiting for ${status.peerName}",
+                )
+            }
+
+            val ok = reply.optBoolean("ok", false)
+            val peerName = reply.optString("peer_name").ifBlank { status.peerName }
+            val busyReason = reply.optString("busy_reason")
+            if (!ok) {
+                val noPeerReason = busyReason in setOf("unplugged", "disabled", "si_unavailable", "privacy_locked")
+                val err = reply.optString("error").ifBlank {
+                    when (busyReason) {
+                        "unplugged" -> "$peerName is not charging"
+                        "disabled" -> "Peer compute is disabled on $peerName"
+                        "privacy_locked" -> "Approve BES in System Intelligence on $peerName"
+                        else -> "Offload failed on $peerName"
+                    }
+                }
+                return PeerLlmOutcome(
+                    ok = false,
+                    noPeer = noPeerReason,
+                    peerName = peerName,
+                    via = status.peerVia,
+                    error = err,
+                )
+            }
+
+            val replyText = reply.optString("reply")
+            val modelName = reply.optString("model_name").ifBlank { "On-device AI" }
+            _state.update {
+                it.copy(
+                    totalOffloadedItems = it.totalOffloadedItems + 1,
+                    lastSyncAtMs = System.currentTimeMillis(),
+                    lastPeerName = peerName,
+                    lastOffloadSummary = "Analyzed on $peerName ($modelName)",
+                    lastError = "",
+                )
+            }
+            return PeerLlmOutcome(
+                ok = true,
+                reply = replyText,
+                modelName = modelName,
+                peerName = peerName,
+                via = status.peerVia,
+            )
+        } finally {
+            pendingJobs.remove(jobId)
+            _state.update { it.copy(isOffloading = false) }
+        }
+    }
+
+    private fun findChargingLlmWorker(allowInternet: Boolean): PairComputePlanner.PeerCapability? {
+        val effective = buildEffectivePeerCapabilities()
+        return PairComputePlanner.selectChargingLlmPeer(
+            peers = effective,
+            linkVia = { id -> SyncEngine.status.value.via(id) },
+            allowInternet = allowInternet,
+        )
+    }
+
+    private suspend fun handleIncomingLlmRequest(
+        ctx: Context,
+        senderId: String,
+        senderName: String,
+        jobId: String,
+        system: String,
+        prompt: String,
+        imageJpegB64: String?,
+        requireCharging: Boolean,
+    ) {
+        val myName = SyncPrefs.deviceName(ctx)
+        fun sendFailure(reason: String, error: String) {
+            SyncEngine.sendTo(
+                senderId,
+                JSONObject()
+                    .put("t", "intelLlmRes")
+                    .put("jobId", jobId)
+                    .put("ok", false)
+                    .put("peer_name", myName)
+                    .put("busy_reason", reason)
+                    .put("error", error),
+            )
+        }
+
+        if (!SyncPrefs.intelligencePeerCompute(ctx)) {
+            sendFailure("disabled", "Peer compute disabled on $myName")
+            return
+        }
+        val (charging, _) = readLocalBattery(ctx)
+        if (requireCharging && !charging) {
+            sendFailure("unplugged", "$myName is not charging")
+            return
+        }
+        if (!isSystemIntelligenceInstalled(ctx)) {
+            sendFailure("si_unavailable", "System Intelligence is not installed on $myName")
+            return
+        }
+        try {
+            _state.update {
+                it.copy(
+                    isServingPeerCompute = true,
+                    lastOffloadSummary = "Analyzing screenshot for $senderName…",
+                )
+            }
+            val extras = Bundle().apply {
+                putString("system", system)
+                putString("prompt", prompt)
+                putBoolean("require_charging", requireCharging)
+                if (!imageJpegB64.isNullOrBlank()) {
+                    putString("image_jpeg_b64", imageJpegB64)
+                }
+            }
+            val res = ctx.contentResolver.call(SI_PROVIDER_URI, METHOD_RUN_PEER_LLM_PROMPT, prompt, extras)
+            val ok = res?.getBoolean("ok", false) == true
+            val replyText = res?.getString("reply").orEmpty()
+            val modelName = res?.getString("model_name").orEmpty()
+            val err = res?.getString("error").orEmpty()
+            if (!ok || replyText.isBlank()) {
+                val busyReason = if (err.contains("charging", ignoreCase = true)) "unplugged" else "error"
+                sendFailure(busyReason, err.ifBlank { "Local model unavailable on $myName" })
+                return
+            }
+            SyncEngine.sendTo(
+                senderId,
+                JSONObject()
+                    .put("t", "intelLlmRes")
+                    .put("jobId", jobId)
+                    .put("ok", true)
+                    .put("reply", replyText)
+                    .put("model_name", modelName)
+                    .put("peer_name", myName),
+            )
+            _state.update {
+                it.copy(
+                    totalAnalyzedForPeers = it.totalAnalyzedForPeers + 1,
+                    lastSyncAtMs = System.currentTimeMillis(),
+                    lastPeerName = senderName,
+                    lastOffloadSummary = "Analyzed screenshot for $senderName ($modelName)",
+                    lastError = "",
+                )
+            }
+        } catch (se: SecurityException) {
+            Log.w(TAG, "SI denied run_peer_llm_prompt: ${se.message}")
+            _state.update { it.copy(lastError = "Approve Better Ecosystem Services in System Intelligence → Privacy") }
+            sendFailure("privacy_locked", "Approve BES in System Intelligence → Privacy on $myName")
+        } catch (t: Throwable) {
+            Log.w(TAG, "run_peer_llm_prompt failed", t)
+            sendFailure("error", t.message ?: "Peer LLM error on $myName")
+        } finally {
+            _state.update { it.copy(isServingPeerCompute = false) }
         }
     }
 
@@ -627,6 +987,25 @@ object IntelligenceSync {
                 cap
             }
             merged[id] = updatedCap
+        }
+        // Also synthesize entries for any live charging non-PC peer reported by ConnectedDevices
+        // whose intelCap hasn't arrived yet (e.g. right after waking on 5G).
+        for ((id, snap) in ConnectedDevices.remote.value) {
+            if (id in merged) continue
+            val self = snap.self ?: continue
+            if (SyncEngine.peers.value[id]?.pc == true) continue
+            merged[id] = PairComputePlanner.PeerCapability(
+                peerId = id,
+                peerName = snap.peerName.ifBlank { self.name }.ifBlank { "Paired device" },
+                charging = self.charging,
+                batteryPct = self.percent,
+                isNightWindow = false,
+                siReady = true,
+                localLlmReady = true,
+                peerComputeEnabled = true,
+                pendingWork = 0,
+                updatedAtMs = snap.updatedAt,
+            )
         }
         return merged.values.toList()
     }
