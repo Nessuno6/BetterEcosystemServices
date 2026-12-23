@@ -103,4 +103,18 @@ class PairComputePlannerTest {
         )
         assertEquals("p2", picked?.peerId)
     }
+
+    @Test
+    fun systemIntelligenceProviderContractMatchesIndexedFilesProvider() {
+        assertEquals("com.nessuno6.systemintelligence.provider", IntelligenceSync.SI_PROVIDER_AUTHORITY)
+        assertEquals("export_people_sync", IntelligenceSync.METHOD_EXPORT_PEOPLE)
+        assertEquals("import_people_sync", IntelligenceSync.METHOD_IMPORT_PEOPLE)
+        assertEquals("export_index_sync", IntelligenceSync.METHOD_EXPORT_INDEX)
+        assertEquals("import_index_sync", IntelligenceSync.METHOD_IMPORT_INDEX)
+        assertEquals("get_compute_status", IntelligenceSync.METHOD_GET_COMPUTE_STATUS)
+        assertEquals("export_raw_for_offload", IntelligenceSync.METHOD_EXPORT_RAW_OFFLOAD)
+        assertEquals("analyze_offload_batch", IntelligenceSync.METHOD_ANALYZE_OFFLOAD_BATCH)
+        assertEquals("apply_offload_result", IntelligenceSync.METHOD_APPLY_OFFLOAD_RESULT)
+        assertEquals("run_peer_llm_prompt", IntelligenceSync.METHOD_RUN_PEER_LLM_PROMPT)
+    }
 }

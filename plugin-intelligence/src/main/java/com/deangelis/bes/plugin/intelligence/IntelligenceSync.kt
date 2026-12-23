@@ -104,17 +104,18 @@ object IntelligenceSync {
     private const val TAG = "IntelligenceSync"
     const val SI_PACKAGE = "com.nessuno6.systemintelligence"
     const val SI_PERMISSION = "com.nessuno6.systemintelligence.permission.ACCESS_INDEXED_FILES"
-    private val SI_PROVIDER_URI: Uri = Uri.parse("content://com.nessuno6.systemintelligence.indexed_files")
+    internal const val SI_PROVIDER_AUTHORITY = "com.nessuno6.systemintelligence.provider"
+    private val SI_PROVIDER_URI: Uri = Uri.parse("content://$SI_PROVIDER_AUTHORITY")
 
-    private const val METHOD_EXPORT_PEOPLE = "export_people_graph"
-    private const val METHOD_IMPORT_PEOPLE = "import_people_graph"
-    private const val METHOD_EXPORT_INDEX = "export_scanned_index"
-    private const val METHOD_IMPORT_INDEX = "import_scanned_index"
-    private const val METHOD_GET_COMPUTE_STATUS = "get_compute_status"
-    private const val METHOD_EXPORT_RAW_OFFLOAD = "export_raw_offload_batch"
-    private const val METHOD_ANALYZE_OFFLOAD_BATCH = "analyze_offload_batch"
-    private const val METHOD_APPLY_OFFLOAD_RESULT = "apply_offload_result"
-    private const val METHOD_RUN_PEER_LLM_PROMPT = "run_peer_llm_prompt"
+    internal const val METHOD_EXPORT_PEOPLE = "export_people_sync"
+    internal const val METHOD_IMPORT_PEOPLE = "import_people_sync"
+    internal const val METHOD_EXPORT_INDEX = "export_index_sync"
+    internal const val METHOD_IMPORT_INDEX = "import_index_sync"
+    internal const val METHOD_GET_COMPUTE_STATUS = "get_compute_status"
+    internal const val METHOD_EXPORT_RAW_OFFLOAD = "export_raw_for_offload"
+    internal const val METHOD_ANALYZE_OFFLOAD_BATCH = "analyze_offload_batch"
+    internal const val METHOD_APPLY_OFFLOAD_RESULT = "apply_offload_result"
+    internal const val METHOD_RUN_PEER_LLM_PROMPT = "run_peer_llm_prompt"
 
     const val ACTION_SI_PEOPLE_CHANGED = "com.nessuno6.systemintelligence.ACTION_PEOPLE_CHANGED"
     const val ACTION_SI_NIGHTTIME_SYNC_READY = "com.nessuno6.systemintelligence.ACTION_NIGHTTIME_SYNC_READY"
@@ -374,16 +375,21 @@ object IntelligenceSync {
                 0
             }
 
+            val succeeded = peopleExported != null || itemsSent > 0
             _state.update {
-                it.copy(
-                    isSyncing = false,
-                    lastSyncAtMs = System.currentTimeMillis(),
-                    lastSummary = buildString {
-                        append("Synced ${it.localPeopleCount} people")
-                        if (itemsSent > 0) append(" & $itemsSent scanned items")
-                        append(" with paired devices")
-                    },
-                )
+                if (succeeded) {
+                    it.copy(
+                        isSyncing = false,
+                        lastSyncAtMs = System.currentTimeMillis(),
+                        lastSummary = buildString {
+                            append("Synced ${it.localPeopleCount} people")
+                            if (itemsSent > 0) append(" & $itemsSent scanned items")
+                            append(" with paired devices")
+                        },
+                    )
+                } else {
+                    it.copy(isSyncing = false)
+                }
             }
         }
     }
@@ -1141,10 +1147,10 @@ object IntelligenceSync {
         }
         val res = ctx.contentResolver.call(SI_PROVIDER_URI, METHOD_APPLY_OFFLOAD_RESULT, null, extras)
         Quad(
-            first = res?.getInt("applied", 0) ?: 0,
-            second = res?.getInt("embeddings", 0) ?: 0,
-            third = res?.getInt("faces", 0) ?: 0,
-            fourth = res?.getInt("proposals", 0) ?: 0,
+            first = res?.getInt("items_updated", 0) ?: 0,
+            second = res?.getInt("embeddings_applied", 0) ?: 0,
+            third = res?.getInt("faces_applied", 0) ?: 0,
+            fourth = res?.getInt("proposals_applied", 0) ?: 0,
         )
     } catch (_: Throwable) {
         Quad(0, 0, 0, 0)
@@ -1156,16 +1162,16 @@ object IntelligenceSync {
                 putString("json", json)
                 putString("peer_name", peerName)
             }
-            val res = ctx.contentResolver.call(SI_PROVIDER_URI, METHOD_IMPORT_PEOPLE, null, extras)
+            val res = ctx.contentResolver.call(SI_PROVIDER_URI, METHOD_IMPORT_PEOPLE, json, extras)
             val matched = res?.getInt("matched", 0) ?: 0
             val created = res?.getInt("created", 0) ?: 0
-            val updated = res?.getInt("updated", 0) ?: 0
+            val merged = res?.getInt("merged", 0) ?: 0
             val summary = buildString {
                 append("Synced with $peerName")
                 val parts = buildList {
                     if (matched > 0) add("$matched matched")
-                    if (created > 0) add("$created added")
-                    if (updated > 0) add("$updated updated")
+                    if (merged > 0) add("$merged merged")
+                    if (created > 0) add("$created pre-seeded")
                 }
                 if (parts.isNotEmpty()) append(" · ${parts.joinToString(", ")}")
             }
@@ -1192,14 +1198,19 @@ object IntelligenceSync {
                 putString("peer_name", peerName)
             }
             val res = ctx.contentResolver.call(SI_PROVIDER_URI, METHOD_IMPORT_INDEX, null, extras)
-            val imported = res?.getInt("imported", 0) ?: 0
-            if (imported > 0) {
+            val upserted = res?.getInt("upserted", 0) ?: 0
+            val proposals = res?.getInt("proposals", 0) ?: 0
+            if (upserted > 0 || proposals > 0) {
+                val parts = buildList {
+                    if (upserted > 0) add("$upserted scanned items")
+                    if (proposals > 0) add("$proposals proposals")
+                }
                 _state.update {
                     it.copy(
                         lastSyncAtMs = System.currentTimeMillis(),
                         lastPeerName = peerName,
-                        totalSyncedIndexItems = it.totalSyncedIndexItems + imported,
-                        lastSummary = "Synced $imported scanned items from $peerName",
+                        totalSyncedIndexItems = it.totalSyncedIndexItems + upserted,
+                        lastSummary = "Synced from $peerName · ${parts.joinToString(", ")}",
                         lastError = "",
                     )
                 }
