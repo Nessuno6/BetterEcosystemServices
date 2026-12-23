@@ -3,23 +3,29 @@
     xmlns:tools="http://schemas.android.com/tools">
 
     <uses-permission android:name="com.deangelis.betterecosystemservices.permission.PLUGIN_IPC" />
+    <uses-permission android:name="android.permission.INTERNET" />
     <uses-permission
         android:name="android.permission.MANAGE_EXTERNAL_STORAGE"
         tools:ignore="ScopedStorage" />
 
     <queries>
         <package android:name="com.deangelis.betterecosystemservices" />
+        <package android:name="com.droid.wayfinder" />
     </queries>
 
     <application
         android:allowBackup="false"
+        android:enableOnBackInvokedCallback="true"
         android:icon="@mipmap/ic_launcher"
         android:label="BES · Storage"
         android:roundIcon="@mipmap/ic_launcher_round"
-        android:supportsRtl="true">
+        android:supportsRtl="true"
+        android:theme="@style/Theme.NotificationSync">
+
         <activity
             android:name=".StoragePluginActivity"
             android:exported="true"
+            android:launchMode="singleTop"
             android:resizeableActivity="true"
             android:configChanges="screenSize|smallestScreenSize|screenLayout|orientation|keyboardHidden|density|uiMode">
             <intent-filter>
@@ -36,5 +42,17 @@
                 <action android:name="com.deangelis.betterecosystemservices.ACTION_PLUGIN_SERVICE" />
             </intent-filter>
         </service>
+
+        <!-- SAF DocumentsProvider exposing paired devices' shared storage directly to Wayfinder & Android file pickers. -->
+        <provider
+            android:name=".BesStorageDocumentsProvider"
+            android:authorities="com.deangelis.betterecosystemservices.documents"
+            android:exported="true"
+            android:grantUriPermissions="true"
+            android:permission="android.permission.MANAGE_DOCUMENTS">
+            <intent-filter>
+                <action android:name="android.content.action.DOCUMENTS_PROVIDER" />
+            </intent-filter>
+        </provider>
     </application>
 </manifest>

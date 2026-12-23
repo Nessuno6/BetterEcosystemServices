@@ -1,57 +1,27 @@
 <?xml version="1.0" encoding="utf-8"?>
-<manifest xmlns:android="http://schemas.android.com/apk/res/android"
-    xmlns:tools="http://schemas.android.com/tools">
+<manifest xmlns:android="http://schemas.android.com/apk/res/android">
 
+    <!-- Core transport & connections only: zero feature permissions. -->
     <uses-permission android:name="android.permission.INTERNET" />
     <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
-    <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
-    <!-- Android 16 Live Updates: mirror a live notification as live. The user can turn it off per app. -->
-    <uses-permission android:name="android.permission.POST_PROMOTED_NOTIFICATIONS" />
+    <uses-permission android:name="android.permission.ACCESS_WIFI_STATE" />
+    <uses-permission android:name="android.permission.CHANGE_WIFI_STATE" />
+    <uses-permission android:name="android.permission.WAKE_LOCK" />
     <uses-permission android:name="android.permission.REQUEST_IGNORE_BATTERY_OPTIMIZATIONS" />
     <!-- Runtime permission on Android 17+ for talking to devices on the LAN; ignored on Android 16. -->
     <uses-permission android:name="android.permission.ACCESS_LOCAL_NETWORK" />
-    <!-- Trusted Wi-Fi networks: Android only reveals the Wi-Fi's name with location access, and
-         "all the time" so it's known when the network changes in the background. No GPS is used. -->
+    <!-- Trusted Wi-Fi networks: Android only reveals the Wi-Fi's name with location access. No GPS is used. -->
     <uses-permission android:name="android.permission.ACCESS_COARSE_LOCATION" />
     <uses-permission android:name="android.permission.ACCESS_FINE_LOCATION" />
     <uses-permission android:name="android.permission.ACCESS_BACKGROUND_LOCATION" />
-    <!-- Wi-Fi Direct between the devices when they can't see each other on a network. Only to link
-         with the user's own devices, never to work out where anyone is. -->
+    <!-- Wi-Fi Direct group management on behalf of screen-sharing plugins. -->
     <uses-permission
         android:name="android.permission.NEARBY_WIFI_DEVICES"
         android:usesPermissionFlags="neverForLocation" />
-    <!-- Connected devices plugin: read connected Bluetooth accessories' battery levels. -->
-    <uses-permission android:name="android.permission.BLUETOOTH_CONNECT" />
-    <!-- Intelligence sync plugin: sync System Intelligence people & face embeddings across paired devices. -->
-    <uses-permission android:name="com.nessuno6.systemintelligence.permission.ACCESS_INDEXED_FILES" />
-    <uses-permission android:name="android.permission.ACCESS_WIFI_STATE" />
-    <!-- Screen mirroring: the capture runs as a media-projection foreground service; its sound is
-         recorded from what apps play (never the microphone itself), which Android files under RECORD_AUDIO. -->
-    <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
-    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MEDIA_PROJECTION" />
-    <!-- App casting runs a chosen app on its own virtual display (root); its service is special-use. -->
-    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_SPECIAL_USE" />
-    <uses-permission android:name="android.permission.RECORD_AUDIO" />
-    <uses-permission android:name="android.permission.CHANGE_WIFI_STATE" />
-    <!-- Wi-Fi lock while a screen or app is streamed, so Wi-Fi power saving doesn't add lag. -->
-    <uses-permission android:name="android.permission.WAKE_LOCK" />
-    <!-- Optional app lock (Settings → Security): fingerprint, face or the screen lock. -->
+    <!-- Optional app lock (Settings → General → Security). -->
     <uses-permission android:name="android.permission.USE_BIOMETRIC" />
-    <!-- Smart Calendar Sync on the PC: the plans confirmed there go into a calendar here (Samsung
-         Calendar). Asked for only the first time the PC sends one. -->
-    <uses-permission android:name="android.permission.READ_CALENDAR" />
-    <uses-permission android:name="android.permission.WRITE_CALENDAR" />
-
-    <!-- Storage sharing plugin / fallback: All files access for internal shared storage. -->
-    <uses-permission
-        android:name="android.permission.MANAGE_EXTERNAL_STORAGE"
-        tools:ignore="ScopedStorage" />
-    <!-- Installing official plugins and updates directly from GitHub Releases. -->
+    <!-- Installing official standalone plugins and Core updates from GitHub Releases. -->
     <uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES" />
-    <!-- "Show system apps" lists every installed package, not just ones with a launcher icon. -->
-    <uses-permission
-        android:name="android.permission.QUERY_ALL_PACKAGES"
-        tools:ignore="QueryAllPackagesPermission" />
 
     <!-- Signature-protected IPC permission shared with official Better Ecosystem Services plugins. -->
     <permission
@@ -59,7 +29,7 @@
         android:protectionLevel="signature" />
     <uses-permission android:name="com.deangelis.betterecosystemservices.permission.PLUGIN_IPC" />
 
-    <!-- Lets us resolve app names/icons, open local apps, and discover installed BES plugins. -->
+    <!-- Discover official BES plugins and companion apps (Wayfinder, BentoBar, System Intelligence). -->
     <queries>
         <package android:name="com.deangelis.betterecosystemservices.plugin.notifications" />
         <package android:name="com.deangelis.betterecosystemservices.plugin.calendar" />
@@ -71,10 +41,6 @@
         <package android:name="com.nessuno6.systemintelligence" />
         <package android:name="com.droid.wayfinder" />
         <package android:name="com.meridian11.books.bentobar" />
-        <intent>
-            <action android:name="android.intent.action.MAIN" />
-            <category android:name="android.intent.category.LAUNCHER" />
-        </intent>
     </queries>
 
     <application
@@ -87,6 +53,7 @@
         android:roundIcon="@mipmap/ic_launcher_round"
         android:supportsRtl="true"
         android:theme="@style/Theme.NotificationSync">
+
         <activity
             android:name=".MainActivity"
             android:exported="true"
@@ -97,141 +64,11 @@
             android:windowSoftInputMode="adjustResize">
             <intent-filter>
                 <action android:name="android.intent.action.MAIN" />
-
                 <category android:name="android.intent.category.LAUNCHER" />
             </intent-filter>
         </activity>
 
-        <activity
-            android:name=".ReplyActivity"
-            android:exported="false"
-            android:excludeFromRecents="true"
-            android:launchMode="singleTop"
-            android:taskAffinity=""
-            android:theme="@style/Theme.NotificationSync.Sheet"
-            android:windowSoftInputMode="adjustResize" />
-
-        <receiver
-            android:name=".ReplyReceiver"
-            android:exported="false" />
-
-        <receiver
-            android:name=".NowBarActionReceiver"
-            android:exported="false" />
-
-        <receiver
-            android:name=".StopSharingReceiver"
-            android:exported="false" />
-
-        <!-- Screen mirroring -->
-        <activity
-            android:name=".CaptureConsentActivity"
-            android:exported="false"
-            android:excludeFromRecents="true"
-            android:taskAffinity=""
-            android:theme="@style/Theme.NotificationSync.Invisible" />
-
-        <!-- Smart Calendar Sync: asks for calendar access when the PC first sends an event. -->
-        <activity
-            android:name=".CalendarPermissionActivity"
-            android:exported="false"
-            android:excludeFromRecents="true"
-            android:taskAffinity=""
-            android:theme="@style/Theme.NotificationSync.Invisible" />
-
-        <activity
-            android:name=".ScreenViewerActivity"
-            android:exported="false"
-            android:launchMode="singleTask"
-            android:taskAffinity="com.deangelis.notificationsync.viewer"
-            android:label="Screen mirroring"
-            android:resizeableActivity="true"
-            android:configChanges="screenSize|smallestScreenSize|screenLayout|orientation|keyboardHidden|density|uiMode"
-            android:theme="@style/Theme.NotificationSync.Viewer" />
-
-        <!-- A cast app gets its own window, so it can be open next to a mirrored screen. -->
-        <activity
-            android:name=".CastViewerActivity"
-            android:exported="false"
-            android:launchMode="singleTask"
-            android:taskAffinity="com.deangelis.notificationsync.cast"
-            android:label="App casting"
-            android:resizeableActivity="true"
-            android:configChanges="screenSize|smallestScreenSize|screenLayout|orientation|keyboardHidden|density|uiMode"
-            android:theme="@style/Theme.NotificationSync.Viewer" />
-
-        <service
-            android:name=".ScreenShareService"
-            android:exported="false"
-            android:foregroundServiceType="mediaProjection" />
-
-        <receiver
-            android:name=".StopScreenShareReceiver"
-            android:exported="false" />
-
-        <service
-            android:name=".AppCastService"
-            android:exported="false"
-            android:foregroundServiceType="specialUse">
-            <property
-                android:name="android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE"
-                android:value="Runs one of your apps on another of your devices (app casting)" />
-        </service>
-
-        <receiver
-            android:name=".StopAppCastReceiver"
-            android:exported="false" />
-
-        <!-- Second screen receiver: this device as a wireless display (Miracast) for a PC or phone. -->
-        <service
-            android:name=".ReceiverService"
-            android:exported="false"
-            android:foregroundServiceType="specialUse">
-            <property
-                android:name="android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE"
-                android:value="Lets this device be used as a wireless display (Miracast receiver)" />
-        </service>
-
-        <receiver
-            android:name=".StopReceiverReceiver"
-            android:exported="false" />
-
-        <activity
-            android:name=".ReceiverActivity"
-            android:exported="false"
-            android:launchMode="singleTask"
-            android:taskAffinity="com.deangelis.notificationsync.receiver"
-            android:label="Second screen"
-            android:resizeableActivity="true"
-            android:configChanges="screenSize|smallestScreenSize|screenLayout|orientation|keyboardHidden|density|uiMode"
-            android:theme="@style/Theme.NotificationSync.Viewer" />
-
-        <service
-            android:name=".RemoteControlService"
-            android:exported="false"
-            android:label="@string/remote_control_label"
-            android:permission="android.permission.BIND_ACCESSIBILITY_SERVICE">
-            <intent-filter>
-                <action android:name="android.accessibilityservice.AccessibilityService" />
-            </intent-filter>
-            <meta-data
-                android:name="android.accessibilityservice"
-                android:resource="@xml/remote_control" />
-        </service>
-
-        <service
-            android:name=".MirrorListenerService"
-            android:exported="false"
-            android:label="@string/app_name"
-            android:permission="android.permission.BIND_NOTIFICATION_LISTENER_SERVICE">
-            <intent-filter>
-                <action android:name="android.service.notification.NotificationListenerService" />
-            </intent-filter>
-            <meta-data
-                android:name="android.service.notification.default_filter_types"
-                android:value="conversations|alerting|silent" />
-        </service>
-        <!-- Quick panel tile: cut every connection, so Auto Hotspot and the like get the Wi-Fi radio. -->
+        <!-- Quick panel tile: pause/resume every Core connection. -->
         <service
             android:name=".PauseTile"
             android:exported="true"
@@ -246,7 +83,7 @@
                 android:value="true" />
         </service>
 
-        <!-- Binder IPC bridge for official Better Ecosystem Services plugin APKs. -->
+        <!-- Binder IPC bridge for official Better Ecosystem Services standalone plugin APKs. -->
         <service
             android:name=".BesCoreBridgeService"
             android:exported="true"
@@ -260,7 +97,7 @@
             android:name=".InstallResultReceiver"
             android:exported="false" />
 
-        <!-- Auto-sync System Intelligence People, nighttime index & peer-compute offload triggers over BES encrypted link. -->
+        <!-- Thin zero-logic proxy forwarding System Intelligence broadcasts to the standalone Intelligence plugin. -->
         <receiver
             android:name=".IntelligenceChangedReceiver"
             android:exported="true">
@@ -271,32 +108,11 @@
             </intent-filter>
         </receiver>
 
-        <!-- SAF DocumentsProvider exposing paired devices' shared storage to Wayfinder & Android file pickers. -->
-        <provider
-            android:name=".BesStorageDocumentsProvider"
-            android:authorities="com.deangelis.betterecosystemservices.documents"
-            android:exported="true"
-            android:grantUriPermissions="true"
-            android:permission="android.permission.MANAGE_DOCUMENTS">
-            <intent-filter>
-                <action android:name="android.content.action.DOCUMENTS_PROVIDER" />
-            </intent-filter>
-        </provider>
-
-        <!-- Connected devices bridge exposing paired devices' batteries & accessories to BentoBar and companion apps. -->
+        <!-- Thin zero-logic proxy forwarding BentoBar & System Intelligence queries/calls to standalone plugins. -->
         <provider
             android:name=".BesDevicesProvider"
             android:authorities="com.deangelis.betterecosystemservices.devices"
             android:exported="true" />
-
-        <!-- Shizuku: an alternative to root for screen mirroring and app casting (runs as the ADB shell). -->
-        <provider
-            android:name="rikka.shizuku.ShizukuProvider"
-            android:authorities="${applicationId}.shizuku"
-            android:multiprocess="false"
-            android:enabled="true"
-            android:exported="true"
-            android:permission="android.permission.INTERACT_ACROSS_USERS_FULL" />
     </application>
 
 </manifest>

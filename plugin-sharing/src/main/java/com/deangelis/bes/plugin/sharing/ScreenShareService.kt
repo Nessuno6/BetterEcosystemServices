@@ -1,0 +1,454 @@
+package com.deangelis.bes.plugin.sharing
+
+import android.Manifest
+import android.app.Notification
+import android.app.NotificationChannel
+import android.app.NotificationManager
+import android.app.PendingIntent
+import android.app.Service
+import android.content.Context
+import android.content.Intent
+import android.content.pm.PackageManager
+import android.content.pm.ServiceInfo
+import android.hardware.display.DisplayManager
+import android.hardware.display.VirtualDisplay
+import android.media.AudioAttributes
+import android.media.AudioFormat
+import android.media.AudioPlaybackCaptureConfiguration
+import android.media.AudioRecord
+import android.media.MediaCodec
+import android.media.MediaCodecInfo
+import android.media.MediaFormat
+import android.media.projection.MediaProjection
+import android.media.projection.MediaProjectionManager
+import android.os.Bundle
+import android.os.Handler
+import android.os.HandlerThread
+import android.os.IBinder
+import android.util.DisplayMetrics
+import android.util.Log
+import android.view.Display
+import android.view.Surface
+import androidx.core.content.ContextCompat
+import com.deangelis.bes.plugin.api.BesCoreClient
+import com.deangelis.bes.ui.R as UiR
+import org.json.JSONObject
+import java.net.InetSocketAddress
+import java.net.ServerSocket
+import java.nio.ByteBuffer
+import kotlin.math.max
+import kotlin.math.min
+import kotlin.math.roundToInt
+
+class ScreenShareService : Service() {
+    companion object {
+        private const val TAG = "ScreenShare"
+        private const val CHANNEL = "screen_share"
+        private const val NOTIFICATION_ID = 0x5c4ee0
+        private const val CONNECT_TIMEOUT_MS = 30_000L
+        private const val SAMPLE_RATE = 48_000
+
+        @Volatile private var running: ScreenShareService? = null
+
+        fun start(ctx: Context, s: ScreenMirror.Session, resultCode: Int, data: Intent) {
+            ContextCompat.startForegroundService(ctx, Intent(ctx, ScreenShareService::class.java)
+                .putExtra("peer", s.peer).putExtra("name", s.peerName).putExtra("session", s.id)
+                .putExtra("code", resultCode).putExtra("data", data))
+        }
+
+        fun stop(ctx: Context, tellPeer: Boolean = true) {
+            running?.finish(tellPeer) ?: ctx.stopService(Intent(ctx, ScreenShareService::class.java))
+        }
+    }
+
+    private lateinit var session: ScreenMirror.Session
+    private var projection: MediaProjection? = null
+    private var display: VirtualDisplay? = null
+    private var encoder: MediaCodec? = null
+    private var audio: AudioRecord? = null
+    private var server: ServerSocket? = null
+    @Volatile private var stream: ScreenStream? = null
+    @Volatile private var finished = false
+    private var rootShell: Privileged.Shell? = null
+
+    private val codecThread = HandlerThread("screen-codec").apply { start() }
+    private val codecHandler = Handler(codecThread.looper)
+    private val outbox = StreamOutbox { requestKeyFrame() }
+    @Volatile private var lowLatency = false
+
+    private var width = 0
+    private var height = 0
+    private var screenW = 0
+    private var screenH = 0
+    @Volatile private var codecConfig: ByteArray? = null
+
+    override fun onBind(intent: Intent?): IBinder? = null
+
+    override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+        if (intent == null) {
+            stopSelf(startId)
+            return START_NOT_STICKY
+        }
+        if (running != null) {
+            startForeground(NOTIFICATION_ID, notification(), ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PROJECTION)
+            return START_NOT_STICKY
+        }
+        session = ScreenMirror.Session(
+            intent.getStringExtra("session") ?: return stopNow(startId),
+            intent.getStringExtra("peer") ?: return stopNow(startId),
+            intent.getStringExtra("name") ?: "your device",
+        )
+        startForeground(NOTIFICATION_ID, notification(), ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PROJECTION)
+        running = this
+        val data = intent.getParcelableExtra("data", Intent::class.java) ?: return stopNow(startId)
+        val p = getSystemService(MediaProjectionManager::class.java).getMediaProjection(intent.getIntExtra("code", 0), data)
+            ?: return stopNow(startId)
+        projection = p
+        p.registerCallback(object : MediaProjection.Callback() {
+            override fun onStop() = finish(tellPeer = true)
+        }, codecHandler)
+        try {
+            enableControlWithRoot()
+            startVideo(p)
+            startAudio(p)
+            listen()
+        } catch (e: Exception) {
+            Log.e(TAG, "couldn't start", e)
+            ScreenMirror.declined(this, session, asked = true)
+            finish(tellPeer = false)
+        }
+        return START_NOT_STICKY
+    }
+
+    private fun stopNow(startId: Int): Int {
+        running = null
+        stopSelf(startId)
+        return START_NOT_STICKY
+    }
+
+    @Suppress("DEPRECATION")
+    private fun screenSize(): Pair<Int, Int> {
+        val m = DisplayMetrics()
+        getSystemService(DisplayManager::class.java).getDisplay(Display.DEFAULT_DISPLAY).getRealMetrics(m)
+        return m.widthPixels to m.heightPixels
+    }
+
+    private fun encodedSize(sw: Int, sh: Int): Pair<Int, Int> {
+        val shortSide = when (SharingPrefs.mirrorQuality(this)) {
+            0 -> 720
+            1 -> 1080
+            else -> min(sw, sh)
+        }
+        val scale = min(1f, shortSide.toFloat() / min(sw, sh))
+        fun even16(v: Float) = max(16, (v / 16).toInt() * 16)
+        return even16(sw * scale) to even16(sh * scale)
+    }
+
+    private fun startVideo(p: MediaProjection) {
+        val (sw, sh) = screenSize()
+        screenW = sw; screenH = sh
+        val (w, h) = encodedSize(sw, sh)
+        val codec = newEncoder(w, h)
+        display = p.createVirtualDisplay(
+            "Screen mirroring", w, h, resources.displayMetrics.densityDpi,
+            DisplayManager.VIRTUAL_DISPLAY_FLAG_AUTO_MIRROR, codec.second, null, codecHandler,
+        )
+        getSystemService(DisplayManager::class.java).registerDisplayListener(displayListener, codecHandler)
+    }
+
+    private fun newEncoder(w: Int, h: Int): Pair<MediaCodec, Surface> {
+        val bitrate = (w.toLong() * h * 5).coerceIn(4_000_000L, 12_000_000L).toInt()
+        val format = MediaFormat.createVideoFormat(MediaFormat.MIMETYPE_VIDEO_AVC, w, h).apply {
+            setInteger(MediaFormat.KEY_COLOR_FORMAT, MediaCodecInfo.CodecCapabilities.COLOR_FormatSurface)
+            setInteger(MediaFormat.KEY_BIT_RATE, bitrate)
+            setInteger(MediaFormat.KEY_FRAME_RATE, 60)
+            setInteger(MediaFormat.KEY_I_FRAME_INTERVAL, 2)
+            setLong(MediaFormat.KEY_REPEAT_PREVIOUS_FRAME_AFTER, 100_000)
+            setInteger(MediaFormat.KEY_PRIORITY, 0)
+            setInteger(MediaFormat.KEY_MAX_B_FRAMES, 0)
+            setInteger(MediaFormat.KEY_LATENCY, 1)
+            setInteger(MediaFormat.KEY_PREPEND_HEADER_TO_SYNC_FRAMES, 1)
+        }
+        val codec = MediaCodec.createEncoderByType(MediaFormat.MIMETYPE_VIDEO_AVC)
+        codec.setCallback(object : MediaCodec.Callback() {
+            override fun onInputBufferAvailable(c: MediaCodec, index: Int) {}
+            override fun onOutputBufferAvailable(c: MediaCodec, index: Int, info: MediaCodec.BufferInfo) {
+                val buf = runCatching { c.getOutputBuffer(index) }.getOrNull()
+                if (buf != null && info.size > 0) {
+                    buf.position(info.offset).limit(info.offset + info.size)
+                    val config = info.flags and MediaCodec.BUFFER_FLAG_CODEC_CONFIG != 0
+                    val key = info.flags and MediaCodec.BUFFER_FLAG_KEY_FRAME != 0
+                    val bytes = ByteArray(info.size).also { buf.get(it) }
+                    if (config) codecConfig = bytes
+                    queueVideo((if (config) 1 else 0) or (if (key) 2 else 0), info.presentationTimeUs, bytes)
+                }
+                runCatching { c.releaseOutputBuffer(index, false) }
+            }
+            override fun onError(c: MediaCodec, e: MediaCodec.CodecException) {
+                Log.e(TAG, "encoder error", e)
+                finish(tellPeer = true)
+            }
+            override fun onOutputFormatChanged(c: MediaCodec, format: MediaFormat) {}
+        }, codecHandler)
+        codec.configure(format, null, null, MediaCodec.CONFIGURE_FLAG_ENCODE)
+        val surface = codec.createInputSurface()
+        codec.start()
+        encoder = codec
+        width = w; height = h
+        return codec to surface
+    }
+
+    private val displayListener = object : DisplayManager.DisplayListener {
+        override fun onDisplayAdded(id: Int) {}
+        override fun onDisplayRemoved(id: Int) {}
+        override fun onDisplayChanged(id: Int) {
+            if (id != Display.DEFAULT_DISPLAY || finished) return
+            val (sw, sh) = screenSize()
+            if (sw == screenW && sh == screenH) return
+            screenW = sw; screenH = sh
+            val (w, h) = encodedSize(sw, sh)
+            Log.i(TAG, "screen now ${sw}x$sh, encoding ${w}x$h")
+            val old = encoder
+            codecConfig = null
+            val (codec, surface) = newEncoder(w, h)
+            display?.resize(w, h, resources.displayMetrics.densityDpi)
+            display?.surface = surface
+            runCatching { old?.stop(); old?.release() }
+            sendConfig()
+            requestKeyFrame(codec)
+        }
+    }
+
+    private fun requestKeyFrame(codec: MediaCodec? = encoder) {
+        runCatching { codec?.setParameters(Bundle().apply { putInt(MediaCodec.PARAMETER_KEY_REQUEST_SYNC_FRAME, 0) }) }
+    }
+
+    private fun queueVideo(flags: Int, ptsUs: Long, data: ByteArray) {
+        if (stream == null) return
+        val body = ByteBuffer.allocate(9 + data.size).put(flags.toByte()).putLong(ptsUs).put(data).array()
+        outbox.video(flags, body)
+    }
+
+    private fun startAudio(p: MediaProjection) {
+        if (!SharingPrefs.mirrorAudio(this)) return
+        if (ContextCompat.checkSelfPermission(this, Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) return
+        val config = AudioPlaybackCaptureConfiguration.Builder(p)
+            .addMatchingUsage(AudioAttributes.USAGE_MEDIA)
+            .addMatchingUsage(AudioAttributes.USAGE_GAME)
+            .addMatchingUsage(AudioAttributes.USAGE_UNKNOWN)
+            .build()
+        val format = AudioFormat.Builder()
+            .setEncoding(AudioFormat.ENCODING_PCM_16BIT)
+            .setSampleRate(SAMPLE_RATE)
+            .setChannelMask(AudioFormat.CHANNEL_IN_STEREO)
+            .build()
+        val minBuf = AudioRecord.getMinBufferSize(SAMPLE_RATE, AudioFormat.CHANNEL_IN_STEREO, AudioFormat.ENCODING_PCM_16BIT)
+        val rec = runCatching {
+            AudioRecord.Builder()
+                .setAudioFormat(format)
+                .setBufferSizeInBytes(max(minBuf, 3840 * 4))
+                .setAudioPlaybackCaptureConfig(config)
+                .build()
+        }.onFailure { Log.w(TAG, "no audio capture", it) }.getOrNull() ?: return
+        audio = rec
+        rec.startRecording()
+        Thread({
+            val chunk = ByteArray(3840)
+            while (!finished) {
+                val n = rec.read(chunk, 0, chunk.size)
+                if (n <= 0) { if (finished) break else continue }
+                if (stream != null && outbox.size < 16) outbox.offer(ScreenStream.AUDIO, chunk.copyOf(n))
+            }
+        }, "screen-audio").start()
+    }
+
+    private fun listen() {
+        val ss = ServerSocket()
+        ss.reuseAddress = true
+        ss.bind(InetSocketAddress(0))
+        server = ss
+        ss.soTimeout = CONNECT_TIMEOUT_MS.toInt()
+        Thread({
+            val socket = try { ss.accept() } catch (e: Exception) {
+                Log.w(TAG, "no viewer connected", e)
+                finish(tellPeer = true)
+                return@Thread
+            }
+            val crypto = BesCoreClient.cryptoOrNull(this) ?: return@Thread finish(tellPeer = false)
+            StreamOutbox.tune(socket)
+            val s = ScreenStream(socket, crypto)
+            try {
+                socket.soTimeout = 10_000
+                val hello = s.read()
+                if (hello.type != ScreenStream.HELLO || JSONObject(String(hello.body)).optString("session") != session.id) {
+                    throw IllegalStateException("not our viewer")
+                }
+                socket.soTimeout = 0
+            } catch (e: Exception) {
+                Log.w(TAG, "bad viewer", e)
+                s.close()
+                finish(tellPeer = true)
+                return@Thread
+            }
+            runCatching { ss.close() }
+            stream = s
+            if (!finished) { lowLatency = true; Privileged.holdLowLatencyWifi(this) }
+            Log.i(TAG, "viewer connected from ${socket.inetAddress}")
+            sendConfig()
+            codecConfig?.let { outbox.video(1, ByteBuffer.allocate(9 + it.size).put(1).putLong(0).put(it).array()) }
+            requestKeyFrame()
+            Thread({ writeLoop(s) }, "screen-writer").start()
+            readLoop(s)
+        }, "screen-accept").start()
+        ScreenMirror.started(this, session, ss.localPort)
+    }
+
+    private fun sendConfig() {
+        val s = stream ?: return
+        val control = Privileged.enabled(this) || RemoteControlService.instance != null
+        val body = JSONObject().put("w", width).put("h", height)
+            .put("audio", audio != null).put("control", control)
+            .toString().toByteArray()
+        outbox.offer(ScreenStream.CONFIG, body)
+    }
+
+    private fun writeLoop(s: ScreenStream) {
+        try {
+            outbox.drain(s) { finished }
+        } catch (e: Exception) {
+            if (!finished) Log.w(TAG, "viewer gone", e)
+            finish(tellPeer = true)
+        }
+    }
+
+    private fun readLoop(s: ScreenStream) {
+        try {
+            while (!finished) {
+                val f = s.read()
+                when (f.type) {
+                    ScreenStream.TOUCH -> {
+                        val b = ByteBuffer.wrap(f.body)
+                        touch(b.get(), b.getFloat(), b.getFloat())
+                    }
+                    ScreenStream.KEY -> key(f.body[0])
+                    ScreenStream.END -> break
+                    ScreenStream.HELLO -> {
+                        codecConfig?.let { outbox.video(1, ByteBuffer.allocate(9 + it.size).put(1).putLong(0).put(it).array()) }
+                        requestKeyFrame()
+                    }
+                }
+            }
+        } catch (e: Exception) {
+            if (!finished) Log.w(TAG, "viewer connection lost", e)
+        }
+        finish(tellPeer = false)
+    }
+
+    private fun root(): Privileged.Shell? {
+        if (!Privileged.enabled(this)) return null
+        val sh = rootShell
+        if (sh != null && sh.alive) return sh
+        return Privileged.Shell(this).also { rootShell = it }
+    }
+
+    private var downX = 0
+    private var downY = 0
+    private var downAt = 0L
+
+    private fun touch(action: Byte, nx: Float, ny: Float) {
+        val x = (nx.coerceIn(0f, 1f) * (screenW - 1)).roundToInt()
+        val y = (ny.coerceIn(0f, 1f) * (screenH - 1)).roundToInt()
+        RemoteControlService.instance?.let { return it.touch(action, x.toFloat(), y.toFloat()) }
+        val shell = root() ?: return
+        when (action) {
+            ScreenStream.TOUCH_DOWN -> { downX = x; downY = y; downAt = System.currentTimeMillis() }
+            ScreenStream.TOUCH_UP -> {
+                val ms = (System.currentTimeMillis() - downAt).coerceIn(50, 3000)
+                val moved = max(kotlin.math.abs(x - downX), kotlin.math.abs(y - downY)) > 24
+                shell.exec(if (moved || ms > 400) "input swipe $downX $downY $x $y $ms" else "input tap $x $y")
+            }
+        }
+    }
+
+    private fun key(k: Byte) {
+        RemoteControlService.instance?.let { return it.key(k) }
+        root()?.exec(when (k) {
+            ScreenStream.KEY_HOME -> "input keyevent KEYCODE_HOME"
+            ScreenStream.KEY_RECENTS -> "input keyevent KEYCODE_APP_SWITCH"
+            ScreenStream.KEY_NOTIFICATIONS -> "cmd statusbar expand-notifications"
+            ScreenStream.KEY_QUICK_SETTINGS -> "cmd statusbar expand-settings"
+            else -> "input keyevent KEYCODE_BACK"
+        })
+    }
+
+    private fun enableControlWithRoot() {
+        if (!Privileged.enabled(this) || RemoteControlService.enabled(this)) return
+        val me = android.content.ComponentName(this, RemoteControlService::class.java).flattenToString()
+        Thread {
+            Privileged.run(this,
+                "s=\$(settings get secure enabled_accessibility_services); " +
+                    "case \"\$s\" in *$me*) ;; null|'') settings put secure enabled_accessibility_services $me ;; " +
+                    "*) settings put secure enabled_accessibility_services \"\$s:$me\" ;; esac; " +
+                    "settings put secure accessibility_enabled 1"
+            )
+        }.start()
+    }
+
+    fun finish(tellPeer: Boolean) {
+        synchronized(this) {
+            if (finished) return
+            finished = true
+        }
+        Log.i(TAG, "sharing ended")
+        if (lowLatency) Privileged.releaseLowLatencyWifi(this)
+        stream?.let { s -> Thread { runCatching { s.write(ScreenStream.END, ByteArray(0)) }; s.close() }.start() }
+        runCatching { server?.close() }
+        runCatching { getSystemService(DisplayManager::class.java).unregisterDisplayListener(displayListener) }
+        codecHandler.post {
+            runCatching { display?.release() }
+            runCatching { encoder?.stop() }
+            runCatching { encoder?.release() }
+            runCatching { audio?.stop() }
+            runCatching { audio?.release() }
+            runCatching { projection?.stop() }
+            rootShell?.close()
+            codecThread.quitSafely()
+        }
+        ScreenMirror.sharingEnded(this, session, tellPeer)
+        running = null
+        stopForeground(STOP_FOREGROUND_REMOVE)
+        stopSelf()
+    }
+
+    override fun onDestroy() {
+        if (::session.isInitialized) finish(tellPeer = true)
+        super.onDestroy()
+    }
+
+    private fun notification(): Notification {
+        val nm = getSystemService(NotificationManager::class.java)
+        if (nm.getNotificationChannel(CHANNEL) == null) {
+            nm.createNotificationChannel(NotificationChannel(CHANNEL, "Sharing your screen", NotificationManager.IMPORTANCE_LOW).apply {
+                description = "Shown while this screen is mirrored on another device"
+            })
+        }
+        val stop = PendingIntent.getBroadcast(
+            this, 0, Intent(this, StopScreenShareReceiver::class.java), PendingIntent.FLAG_IMMUTABLE,
+        )
+        val open = PendingIntent.getActivity(
+            this, 0, Intent(this, SharingPluginActivity::class.java), PendingIntent.FLAG_IMMUTABLE,
+        )
+        return Notification.Builder(this, CHANNEL)
+            .setSmallIcon(UiR.drawable.ic_screen_mirroring)
+            .setContentTitle("Sharing your screen with ${session.peerName}")
+            .setContentText("Everything on this screen is visible there")
+            .setOngoing(true)
+            .setContentIntent(open)
+            .addAction(Notification.Action.Builder(null, "Stop", stop).build())
+            .build()
+    }
+}
+
+class StopScreenShareReceiver : android.content.BroadcastReceiver() {
+    override fun onReceive(c: Context, i: Intent) = ScreenShareService.stop(c)
+}

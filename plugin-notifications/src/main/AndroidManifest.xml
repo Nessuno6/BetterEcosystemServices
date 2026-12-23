@@ -1,9 +1,13 @@
 <?xml version="1.0" encoding="utf-8"?>
-<manifest xmlns:android="http://schemas.android.com/apk/res/android">
+<manifest xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:tools="http://schemas.android.com/tools">
 
     <uses-permission android:name="com.deangelis.betterecosystemservices.permission.PLUGIN_IPC" />
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
     <uses-permission android:name="android.permission.POST_PROMOTED_NOTIFICATIONS" />
+    <uses-permission
+        android:name="android.permission.QUERY_ALL_PACKAGES"
+        tools:ignore="QueryAllPackagesPermission" />
 
     <queries>
         <package android:name="com.deangelis.betterecosystemservices" />
@@ -14,10 +18,13 @@
         android:icon="@mipmap/ic_launcher"
         android:label="BES · Notification sync"
         android:roundIcon="@mipmap/ic_launcher_round"
-        android:supportsRtl="true">
+        android:supportsRtl="true"
+        android:theme="@style/Theme.NotificationSync">
+
         <activity
             android:name=".NotificationsPluginActivity"
             android:exported="true"
+            android:launchMode="singleTop"
             android:resizeableActivity="true"
             android:configChanges="screenSize|smallestScreenSize|screenLayout|orientation|keyboardHidden|density|uiMode">
             <intent-filter>
@@ -25,6 +32,24 @@
                 <category android:name="android.intent.category.DEFAULT" />
             </intent-filter>
         </activity>
+
+        <activity
+            android:name=".ReplyActivity"
+            android:exported="false"
+            android:excludeFromRecents="true"
+            android:launchMode="singleTop"
+            android:theme="@style/Theme.NotificationSync.Sheet"
+            android:windowSoftInputMode="adjustResize" />
+
+        <service
+            android:name=".MirrorListenerService"
+            android:exported="false"
+            android:label="BES · Notification sync"
+            android:permission="android.permission.BIND_NOTIFICATION_LISTENER_SERVICE">
+            <intent-filter>
+                <action android:name="android.service.notification.NotificationListenerService" />
+            </intent-filter>
+        </service>
 
         <service
             android:name=".NotificationsPluginService"
@@ -34,5 +59,17 @@
                 <action android:name="com.deangelis.betterecosystemservices.ACTION_PLUGIN_SERVICE" />
             </intent-filter>
         </service>
+
+        <receiver
+            android:name=".ReplyReceiver"
+            android:exported="false" />
+
+        <receiver
+            android:name=".NowBarActionReceiver"
+            android:exported="false" />
+
+        <receiver
+            android:name=".StopSharingReceiver"
+            android:exported="false" />
     </application>
 </manifest>

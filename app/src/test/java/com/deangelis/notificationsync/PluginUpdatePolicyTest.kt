@@ -7,37 +7,38 @@ import org.junit.Test
 class PluginUpdatePolicyTest {
 
     @Test
-    fun coreOnlyBumpDoesNotPromptUnchangedPlugins() {
-        // Legacy manifest where plugin versionCode was bumped in lockstep with core (34)
+    fun independentPluginVersionBumpPromptsUpdate() {
+        assertTrue(
+            GitHubUpdater.shouldPromptPluginUpdate(
+                localVersionCode = 40,
+                remoteVersionCode = 41,
+                remoteMinVersionCode = 40,
+            ),
+        )
         assertFalse(
             GitHubUpdater.shouldPromptPluginUpdate(
-                localVersionCode = 32,
-                remoteVersionCode = 34,
-                remoteMinVersionCode = 0,
-                coreVersionCode = 34,
+                localVersionCode = 41,
+                remoteVersionCode = 41,
+                remoteMinVersionCode = 40,
             ),
         )
     }
 
     @Test
-    fun explicitMinVersionCodePromptsOnlyOutdatedPlugins() {
-        // Plugin requires minVersionCode 34; local is 32 -> must update
+    fun minVersionCodeForcesUpdateEvenWhenEqual() {
         assertTrue(
             GitHubUpdater.shouldPromptPluginUpdate(
-                localVersionCode = 32,
-                remoteVersionCode = 35,
-                remoteMinVersionCode = 34,
-                coreVersionCode = 35,
+                localVersionCode = 39,
+                remoteVersionCode = 40,
+                remoteMinVersionCode = 40,
             ),
         )
-        // Plugin requires minVersionCode 31; local is 34 -> no update needed
-        assertFalse(
-            GitHubUpdater.shouldPromptPluginUpdate(
-                localVersionCode = 34,
-                remoteVersionCode = 35,
-                remoteMinVersionCode = 31,
-                coreVersionCode = 35,
-            ),
-        )
+    }
+
+    @Test
+    fun requiresCoreUpdateFirstBlocksIncompatiblePlugin() {
+        assertTrue(GitHubUpdater.requiresCoreUpdateFirst(localCoreVersionCode = 39, pluginMinCoreVersionCode = 40))
+        assertFalse(GitHubUpdater.requiresCoreUpdateFirst(localCoreVersionCode = 40, pluginMinCoreVersionCode = 40))
+        assertFalse(GitHubUpdater.requiresCoreUpdateFirst(localCoreVersionCode = 40, pluginMinCoreVersionCode = 0))
     }
 }

@@ -26,6 +26,7 @@ rootProject.name = "Better Ecosystem Services"
 include(
     ":app",
     ":plugin-api",
+    ":plugin-ui",
     ":plugin-notifications",
     ":plugin-calendar",
     ":plugin-sharing",

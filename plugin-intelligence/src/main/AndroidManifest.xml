@@ -11,13 +11,17 @@
 
     <application
         android:allowBackup="false"
+        android:enableOnBackInvokedCallback="true"
         android:icon="@mipmap/ic_launcher"
         android:label="BES · Intelligence sync"
         android:roundIcon="@mipmap/ic_launcher_round"
-        android:supportsRtl="true">
+        android:supportsRtl="true"
+        android:theme="@style/Theme.NotificationSync">
+
         <activity
             android:name=".IntelligencePluginActivity"
             android:exported="true"
+            android:launchMode="singleTop"
             android:resizeableActivity="true"
             android:configChanges="screenSize|smallestScreenSize|screenLayout|orientation|keyboardHidden|density|uiMode">
             <intent-filter>
@@ -34,5 +38,15 @@
                 <action android:name="com.deangelis.betterecosystemservices.ACTION_PLUGIN_SERVICE" />
             </intent-filter>
         </service>
+
+        <receiver
+            android:name=".IntelligenceChangedReceiver"
+            android:exported="true">
+            <intent-filter>
+                <action android:name="com.nessuno6.systemintelligence.ACTION_PEOPLE_CHANGED" />
+                <action android:name="com.nessuno6.systemintelligence.ACTION_NIGHTTIME_SYNC_READY" />
+                <action android:name="com.nessuno6.systemintelligence.ACTION_REQUEST_PEER_OFFLOAD" />
+            </intent-filter>
+        </receiver>
     </application>
 </manifest>

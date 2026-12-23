@@ -23,11 +23,13 @@ import java.net.URL
 import java.security.MessageDigest
 
 /**
- * Checks GitHub Releases (Nessuno6/BetterEcosystemServices) for updates to the core app and all 5
- * installable plugins, verifies SHA-256 checksums, and installs APKs via Android PackageInstaller.
+ * Checks GitHub Releases (Nessuno6/BetterEcosystemServices) for updates to BES Core and all 7
+ * standalone plugins (automatically every 24 hours + on demand), verifies SHA-256 checksums,
+ * and installs APKs via Android PackageInstaller.
  */
 object GitHubUpdater {
     private const val TAG = "GitHubUpdater"
+    const val AUTO_CHECK_INTERVAL_MS = 24L * 60 * 60 * 1000L
 
     data class AssetInfo(
         val name: String,
@@ -36,6 +38,7 @@ object GitHubUpdater {
         val versionName: String,
         val sha256: String?,
         val minVersionCode: Int = 0,
+        val minCoreVersionCode: Int = 0,
     )
 
     data class ReleaseInfo(
@@ -62,8 +65,8 @@ object GitHubUpdater {
     }.getOrDefault(0)
 
     fun currentCoreVersionName(ctx: Context): String = runCatching {
-        ctx.packageManager.getPackageInfo(ctx.packageName, 0).versionName ?: "3.0.0"
-    }.getOrDefault("3.0.0")
+        ctx.packageManager.getPackageInfo(ctx.packageName, 0).versionName ?: "4.0.0"
+    }.getOrDefault("4.0.0")
 
     fun hasCoreUpdate(ctx: Context): Boolean {
         val core = _state.value.release?.core ?: return false
@@ -80,28 +83,36 @@ object GitHubUpdater {
             localVersionCode = local.versionCode,
             remoteVersionCode = remote.versionCode,
             remoteMinVersionCode = remote.minVersionCode,
-            coreVersionCode = release.core?.versionCode ?: 0,
         )
     }
 
     /**
-     * Plugins are thin permission/IPC wrappers whose features live in BES Core.
-     * Only prompt a plugin update when:
-     * - [remoteMinVersionCode] is set and the installed plugin is older than that minimum, OR
-     * - [remoteMinVersionCode] is not set (legacy manifest) AND the plugin has an independent
-     *   version bump (not just a blanket bump matching [coreVersionCode]).
+     * In v4.0+ every plugin is a standalone feature APK with its own independent version code.
+     * Prompt a plugin update whenever a newer version exists on GitHub Releases or the installed
+     * version is below [remoteMinVersionCode].
      */
     internal fun shouldPromptPluginUpdate(
         localVersionCode: Int,
         remoteVersionCode: Int,
-        remoteMinVersionCode: Int,
-        coreVersionCode: Int,
+        remoteMinVersionCode: Int = 0,
     ): Boolean {
-        if (remoteMinVersionCode > 0) {
-            return localVersionCode < remoteMinVersionCode
+        if (remoteMinVersionCode > 0 && localVersionCode < remoteMinVersionCode) return true
+        return remoteVersionCode > localVersionCode
+    }
+
+    /** True if the user must update BES Core before installing a plugin requiring a newer IPC API. */
+    internal fun requiresCoreUpdateFirst(localCoreVersionCode: Int, pluginMinCoreVersionCode: Int): Boolean =
+        pluginMinCoreVersionCode > 0 && localCoreVersionCode < pluginMinCoreVersionCode
+
+    /** Runs an automatic check if at least 24 hours have passed since the last successful check. */
+    suspend fun checkIfDue(ctx: Context): ReleaseInfo? {
+        val last = SyncPrefs.lastUpdateCheckMs(ctx)
+        val now = System.currentTimeMillis()
+        if (_state.value.release != null && now - last < AUTO_CHECK_INTERVAL_MS) {
+            return _state.value.release
         }
-        return remoteVersionCode > localVersionCode &&
-            (coreVersionCode <= 0 || remoteVersionCode != coreVersionCode)
+        if (now - last < AUTO_CHECK_INTERVAL_MS && _state.value.release != null) return _state.value.release
+        return checkForUpdates(ctx)
     }
 
     suspend fun checkForUpdates(ctx: Context): ReleaseInfo? = withContext(Dispatchers.IO) {
@@ -152,12 +163,14 @@ object GitHubUpdater {
                             versionName = po?.optString("versionName", fallbackVerName) ?: fallbackVerName,
                             sha256 = po?.optString("sha256")?.takeIf { it.isNotBlank() },
                             minVersionCode = po?.optInt("minVersionCode", 0) ?: 0,
+                            minCoreVersionCode = po?.optInt("minCoreVersionCode", 0) ?: 0,
                         ),
                     )
                 }
             }
 
             val info = ReleaseInfo(tag, body, htmlUrl, coreInfo, pluginMap)
+            SyncPrefs.setLastUpdateCheckMs(ctx, System.currentTimeMillis())
             PluginManager.refresh(ctx)
             _state.update { it.copy(checking = false, release = info, error = null) }
             info
@@ -168,11 +181,12 @@ object GitHubUpdater {
         }
     }
 
-    /**
-     * Downloads an APK asset, verifies SHA-256 if provided, and hands it to Android PackageInstaller.
-     * Returns null on success or an error message on failure.
-     */
     suspend fun downloadAndInstall(ctx: Context, asset: AssetInfo, label: String): String? = withContext(Dispatchers.IO) {
+        if (asset.name != BesPluginContract.CORE_ASSET_NAME &&
+            requiresCoreUpdateFirst(currentCoreVersionCode(ctx), asset.minCoreVersionCode)
+        ) {
+            return@withContext "Update Better Ecosystem Services Core first before updating $label"
+        }
         if (!ctx.packageManager.canRequestPackageInstalls()) {
             withContext(Dispatchers.Main) {
                 runCatching {
@@ -287,7 +301,6 @@ object GitHubUpdater {
     }
 }
 
-/** Receives PackageInstaller session status and opens the system confirmation prompt when needed. */
 class InstallResultReceiver : BroadcastReceiver() {
     override fun onReceive(context: Context, intent: Intent) {
         val status = intent.getIntExtra(PackageInstaller.EXTRA_STATUS, PackageInstaller.STATUS_FAILURE)
@@ -301,6 +314,7 @@ class InstallResultReceiver : BroadcastReceiver() {
             }
             PackageInstaller.STATUS_SUCCESS -> {
                 PluginManager.refresh(context)
+                PluginBus.refreshMetadata(context)
                 Toast.makeText(context, "Installed", Toast.LENGTH_SHORT).show()
             }
             else -> {

@@ -33,6 +33,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
+import com.deangelis.bes.ui.R as UiR
 import com.deangelis.notificationsync.ui.OneUiButton
 import com.deangelis.notificationsync.ui.OneUiIconButton
 import com.deangelis.notificationsync.ui.theme.OneUi
@@ -42,39 +43,33 @@ private data class IntroPoint(@DrawableRes val icon: Int, val title: String, val
 
 private val IntroPoints = listOf(
     IntroPoint(
-        R.drawable.ic_devices,
+        UiR.drawable.ic_devices,
         "Pair your devices once",
         "Install Better Ecosystem Services on each device and enter the same pairing code in Settings → General. " +
-            "Every device with the code connects to all the others, for every service.",
+            "Every device with the code connects to all the others, for every plugin you install.",
     ),
     IntroPoint(
-        R.drawable.ic_home,
-        "Pick a service on Home",
-        "Notification sync, Screen sharing and Second screen. Each one explains itself on its page.",
+        UiR.drawable.ic_home,
+        "Install only the plugins you want",
+        "Notification sync, Smart Calendar Sync, Screen sharing, Second screen, Storage, Connected devices, and " +
+            "Intelligence sync are standalone plugins. Each one asks only for the permissions it needs.",
     ),
     IntroPoint(
-        R.drawable.ic_notification_sync,
-        "Choose what to sync",
-        "Only the apps you turn on in Apps to sync are shared. Reply to chats, control music and " +
-            "dismiss notifications from whichever device is in your hand.",
-    ),
-    IntroPoint(
-        R.drawable.ic_wifi,
+        UiR.drawable.ic_wifi,
         "Directly on your Wi-Fi",
-        "On a network you trust, like your home Wi-Fi, notifications go straight from one device to " +
-            "the other without leaving your network.",
+        "On a network you trust, like your home Wi-Fi, everything goes straight from one device to the other " +
+            "without leaving your network.",
     ),
     IntroPoint(
-        R.drawable.ic_globe,
+        UiR.drawable.ic_globe,
         "Over the internet everywhere else",
-        "Sign in with Google to keep syncing when you're out or on public Wi-Fi. Firebase only passes " +
-            "notifications along and deletes each one within 30 seconds.",
+        "Sign in with Google to keep syncing when you're out or on public Wi-Fi. Firebase only relays encrypted " +
+            "packets and deletes each one within 30 seconds.",
     ),
     IntroPoint(
-        R.drawable.ic_lock,
+        UiR.drawable.ic_lock,
         "Private by design",
-        "Everything is end-to-end encrypted with your pairing code, so only your devices can read it. " +
-            "Your history stays on this device.",
+        "Everything is end-to-end encrypted with your pairing code, so only your devices can read it.",
     ),
 )
 
@@ -94,7 +89,7 @@ fun IntroScreen(onDone: () -> Unit, onBack: (() -> Unit)? = null) {
         horizontalAlignment = Alignment.CenterHorizontally,
     ) {
         Box(Modifier.fillMaxWidth().height(56.dp).padding(horizontal = 12.dp), contentAlignment = Alignment.CenterStart) {
-            if (onBack != null) OneUiIconButton(R.drawable.ic_back, "Back", onClick = onBack)
+            if (onBack != null) OneUiIconButton(UiR.drawable.ic_back, "Back", onClick = onBack)
         }
         Column(
             Modifier
@@ -106,7 +101,7 @@ fun IntroScreen(onDone: () -> Unit, onBack: (() -> Unit)? = null) {
         ) {
             Spacer(Modifier.height(24.dp))
             Image(
-                painterResource(if (isSystemInDarkTheme()) R.drawable.logo_dark else R.drawable.logo_light),
+                painterResource(if (isSystemInDarkTheme()) UiR.drawable.logo_dark else UiR.drawable.logo_light),
                 contentDescription = null,
                 modifier = Modifier.size(72.dp),
             )
@@ -131,7 +126,7 @@ fun IntroScreen(onDone: () -> Unit, onBack: (() -> Unit)? = null) {
             Spacer(Modifier.height(32.dp))
             if (onBack == null) {
                 Text(
-                    "Next, the app asks for notification access and a few permissions it needs to work.",
+                    "Pair your devices in Settings → General, then install any plugin you want from Home.",
                     style = MaterialTheme.typography.bodyMedium,
                     color = c.textSecondary,
                     textAlign = TextAlign.Center,

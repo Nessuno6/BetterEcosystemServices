@@ -14,8 +14,8 @@ android {
         applicationId = "com.deangelis.betterecosystemservices"
         minSdk = 36
         targetSdk = 37
-        versionCode = 38
-        versionName = "3.6.0"
+        versionCode = 40
+        versionName = "4.0.0"
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     }
@@ -40,6 +40,7 @@ android {
 
 dependencies {
     implementation(project(":plugin-api"))
+    implementation(project(":plugin-ui"))
     implementation(platform(libs.androidx.compose.bom))
     implementation(libs.androidx.activity.compose)
     implementation(libs.androidx.compose.material3)
@@ -49,7 +50,6 @@ dependencies {
     implementation(libs.androidx.compose.ui.tooling.preview)
     implementation(libs.androidx.core.ktx)
     implementation(libs.androidx.lifecycle.runtime.ktx)
-    implementation(libs.mlkit.genai.prompt)
     implementation(platform(libs.firebase.bom))
     implementation(libs.firebase.auth)
     implementation(libs.firebase.database)
@@ -57,8 +57,6 @@ dependencies {
     implementation(libs.androidx.credentials.play.services)
     implementation(libs.googleid)
     implementation(libs.kotlinx.coroutines.play.services)
-    implementation(libs.shizuku.api)
-    implementation(libs.shizuku.provider)
     testImplementation(libs.junit)
     // The real org.json for unit tests (android.jar only has stubs of it).
     testImplementation("org.json:json:20240303")

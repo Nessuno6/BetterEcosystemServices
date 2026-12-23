@@ -13,8 +13,8 @@ android {
         applicationId = "com.deangelis.betterecosystemservices.plugin.connecteddevices"
         minSdk = 36
         targetSdk = 37
-        versionCode = 34
-        versionName = "3.4.0"
+        versionCode = 40
+        versionName = "4.0.0"
     }
 
     compileOptions {
@@ -29,4 +29,7 @@ android {
 
 dependencies {
     implementation(project(":plugin-api"))
+    implementation(project(":plugin-ui"))
+    testImplementation(libs.junit)
+    testImplementation("org.json:json:20240303")
 }

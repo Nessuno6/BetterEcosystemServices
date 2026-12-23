@@ -6,6 +6,15 @@ object Changelog {
 
     val releases = listOf(
         Release(
+            "4.0.0",
+            listOf(
+                "True modular plugin architecture: Better Ecosystem Services Core now handles only pairing, encrypted transport, Wi-Fi Direct, Firebase relay, and plugin management with zero feature permissions",
+                "All 7 services (Notification sync, Smart Calendar Sync, Screen sharing, Second screen, Storage, Connected devices, and Intelligence sync) now run as standalone plugin APKs with their own One UI 9 interfaces, settings, and independent GitHub updates",
+                "Seamless automatic one-time migration of existing v3 settings into each standalone plugin on first connection",
+                "Wayfinder SAF storage provider moved cleanly into the standalone Storage plugin while keeping zero-breakage bridges for BentoBar, System Intelligence, and Better Ecosystem Services for Windows",
+            ),
+        ),
+        Release(
             "3.3",
             listOf(
                 "Custom One UI 9 adaptive launcher icons (including themed monochrome icons) for all 6 installable plugins",
