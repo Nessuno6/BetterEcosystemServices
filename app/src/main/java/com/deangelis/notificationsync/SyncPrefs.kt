@@ -53,6 +53,8 @@ object SyncPrefs {
     private const val KEY_STORAGE_SHARE = "storage_share"
     private const val KEY_CONNECTED_DEVICES_SHARE = "connected_devices_share"
     private const val KEY_INTELLIGENCE_SYNC = "intelligence_sync"
+    private const val KEY_INTELLIGENCE_NIGHT_INDEX = "intelligence_night_index"
+    private const val KEY_INTELLIGENCE_PEER_COMPUTE = "intelligence_peer_compute"
 
     private fun prefs(c: Context): SharedPreferences =
         c.applicationContext.getSharedPreferences(FILE, Context.MODE_PRIVATE)
@@ -317,6 +319,14 @@ object SyncPrefs {
     /** Auto-sync System Intelligence people & face embeddings with paired devices. On by default once installed. */
     fun intelligenceSync(c: Context): Boolean = prefs(c).getBoolean(KEY_INTELLIGENCE_SYNC, true)
     fun setIntelligenceSync(c: Context, v: Boolean) = prefs(c).edit().putBoolean(KEY_INTELLIGENCE_SYNC, v).apply()
+
+    /** Sync scanned & analyzed System Intelligence items across paired devices during the night. On by default. */
+    fun intelligenceNightIndexSync(c: Context): Boolean = prefs(c).getBoolean(KEY_INTELLIGENCE_NIGHT_INDEX, true)
+    fun setIntelligenceNightIndexSync(c: Context, v: Boolean) = prefs(c).edit().putBoolean(KEY_INTELLIGENCE_NIGHT_INDEX, v).apply()
+
+    /** Nvidia Pair-style compute offload: an unplugged device sends raw items to a charging peer for NPU/LLM analysis and receives results back. */
+    fun intelligencePeerCompute(c: Context): Boolean = prefs(c).getBoolean(KEY_INTELLIGENCE_PEER_COMPUTE, true)
+    fun setIntelligencePeerCompute(c: Context, v: Boolean) = prefs(c).edit().putBoolean(KEY_INTELLIGENCE_PEER_COMPUTE, v).apply()
 
     fun showSystemApps(c: Context): Boolean = prefs(c).getBoolean(KEY_SHOW_SYSTEM, false)
     fun setShowSystemApps(c: Context, v: Boolean) = prefs(c).edit().putBoolean(KEY_SHOW_SYSTEM, v).apply()

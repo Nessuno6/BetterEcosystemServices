@@ -944,7 +944,11 @@ object SyncEngine {
             }
             "fileReq", "fileOffer", "fileDeny", "fileEnd" -> FileShare.onMessage(app, senderId, name, msg)
             "devices", "devicesReq" -> ConnectedDevices.onMessage(senderId, name, msg)
-            "intelligence", "intelligenceReq" -> IntelligenceSync.onMessage(app, senderId, name, msg)
+            "intelligence", "intelligenceReq",
+            "intelCap", "intelCapReq",
+            "intelIndexSync", "intelIndexReq",
+            "intelOffloadBatch", "intelOffloadResult", "intelOffloadBusy" ->
+                IntelligenceSync.onMessage(app, senderId, name, msg)
             // Smart Calendar Sync on a PC: its calendars here, an event to add, change or remove.
             "calList", "calPut", "calDel", "calCheck", "calEvents" -> PhoneCalendar.onMessage(app, senderId, name, msg)
             // Smart Calendar Sync on a PC: the daily summary, or how a calendar update asked from here went.

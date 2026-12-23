@@ -76,7 +76,7 @@ internal fun IntelligenceSyncScreen(
                             !permGranted -> "Tap Allow to grant Access indexed files permission"
                             syncState.lastError.isNotBlank() -> syncState.lastError
                             syncState.lastSummary.isNotBlank() -> syncState.lastSummary
-                            else -> "Ready to sync people, relationships, hidden faces & embeddings"
+                            else -> "Ready to sync people, scanned index & overnight embeddings"
                         },
                         summaryColor = when {
                             !siInstalled || !permGranted || syncState.lastError.isNotBlank() -> c.warning
@@ -126,6 +126,62 @@ internal fun IntelligenceSyncScreen(
                 }
             }
 
+            if (siInstalled && permGranted) {
+                sectionHeader("Nighttime Pair compute")
+                item(key = "si-pair-compute") {
+                    val chargingPeers = syncState.peerCapabilities.values.filter { it.charging && it.siReady }
+                    val pairSummary = when {
+                        syncState.isOffloading -> syncState.lastOffloadSummary.ifBlank { "Offloading raw items to charging peer…" }
+                        syncState.isServingPeerCompute -> syncState.lastOffloadSummary.ifBlank { "Analyzing items for paired device…" }
+                        syncState.lastOffloadSummary.isNotBlank() -> syncState.lastOffloadSummary
+                        chargingPeers.isNotEmpty() ->
+                            "${chargingPeers.joinToString(", ") { it.peerName }} charging & ready on local Wi-Fi"
+                        else -> "When one device is unplugged at night and a paired device is charging, raw items are analyzed by the charging peer and returned automatically"
+                    }
+                    OneUiGroup {
+                        OneUiRow(
+                            title = "Distributed peer analysis",
+                            summary = pairSummary,
+                            summaryColor = if (syncState.isOffloading || syncState.isServingPeerCompute || chargingPeers.isNotEmpty()) c.primary else c.textSecondary,
+                            leading = {
+                                StatusDot(
+                                    when {
+                                        syncState.isOffloading || syncState.isServingPeerCompute -> c.primary
+                                        chargingPeers.isNotEmpty() -> c.success
+                                        else -> c.textSecondary
+                                    },
+                                )
+                            },
+                            trailing = {
+                                if (!status.paused) {
+                                    OneUiTextAction(if (syncState.isOffloading) "Working…" else "Offload now") {
+                                        if (!syncState.isOffloading) IntelligenceSync.offloadNow(ctx)
+                                    }
+                                }
+                            },
+                        )
+                        if (syncState.peerCapabilities.isNotEmpty()) {
+                            syncState.peerCapabilities.values.forEach { cap ->
+                                GroupDivider(start = 20.dp)
+                                val viaLabel = when (status.via(cap.peerId)) {
+                                    SyncEngine.Via.Lan -> "Wi-Fi"
+                                    SyncEngine.Via.Direct -> "Wi-Fi Direct"
+                                    SyncEngine.Via.Internet -> "Internet"
+                                    SyncEngine.Via.Offline -> "Offline"
+                                }
+                                val powerLabel = if (cap.charging) "Charging (${cap.batteryPct}%)" else "Battery (${cap.batteryPct}%)"
+                                val llmLabel = if (cap.localLlmReady) " · Local LLM" else ""
+                                OneUiRow(
+                                    title = cap.peerName,
+                                    summary = "$powerLabel · $viaLabel$llmLabel",
+                                    leading = { StatusDot(if (cap.charging && cap.siReady) c.success else c.textSecondary) },
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+
             if (siInstalled) {
                 sectionHeader("Quick actions")
                 item(key = "si-actions") {
@@ -141,7 +197,7 @@ internal fun IntelligenceSyncScreen(
         }
 
         footnote(
-            "Only your People identity graph (names, relationships, hidden flags, and 512-dim ArcFace centroids) is synced — never raw photos. Everything travels end-to-end encrypted with your BES pairing key.",
+            "Overnight scanned data syncs end-to-end encrypted with your BES pairing key. Raw Pair compute offloading runs strictly over local Wi-Fi or Wi-Fi Direct, processes in RAM without storing peer photos on the worker device, and sends back only the finished analysis.",
             key = "intel-footer",
         )
     }
@@ -154,6 +210,8 @@ internal fun IntelligenceSyncSettingsScreen(
 ) {
     val ctx = LocalContext.current
     var autoSync by remember(tick) { mutableStateOf(SyncPrefs.intelligenceSync(ctx)) }
+    var nightIndex by remember(tick) { mutableStateOf(SyncPrefs.intelligenceNightIndexSync(ctx)) }
+    var peerCompute by remember(tick) { mutableStateOf(SyncPrefs.intelligencePeerCompute(ctx)) }
 
     OneUiScreen(
         title = Service.Intelligence.title,
@@ -164,13 +222,33 @@ internal fun IntelligenceSyncSettingsScreen(
         item(key = "intel-settings") {
             OneUiGroup {
                 OneUiRow(
-                    title = "Auto-sync when devices connect",
-                    summary = "Exchange people, relationships, hidden faces & face embeddings automatically over your encrypted link",
+                    title = "Auto-sync people & embeddings",
+                    summary = "Exchange people, relationships, hidden faces & 512-dim face centroids automatically",
                     onClick = {
                         autoSync = !autoSync
                         SyncPrefs.setIntelligenceSync(ctx, autoSync)
                     },
                     trailing = { OneUiSwitch(autoSync) },
+                )
+                GroupDivider(start = 20.dp)
+                OneUiRow(
+                    title = "Nighttime scanned data sync",
+                    summary = "Sync scanned items, descriptions, NPU embeddings & proposals across paired devices overnight",
+                    onClick = {
+                        nightIndex = !nightIndex
+                        SyncPrefs.setIntelligenceNightIndexSync(ctx, nightIndex)
+                    },
+                    trailing = { OneUiSwitch(nightIndex) },
+                )
+                GroupDivider(start = 20.dp)
+                OneUiRow(
+                    title = "Pair compute offload",
+                    summary = "If this device isn't charging at night, send raw items over local Wi-Fi to a charging paired device for analysis and receive the results back (and vice versa)",
+                    onClick = {
+                        peerCompute = !peerCompute
+                        SyncPrefs.setIntelligencePeerCompute(ctx, peerCompute)
+                    },
+                    trailing = { OneUiSwitch(peerCompute) },
                 )
             }
         }

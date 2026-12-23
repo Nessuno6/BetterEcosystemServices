@@ -319,6 +319,8 @@ object ConnectedDevices {
                         if (pushedAt == 0L || now - pushedAt >= BATTERY_COMPANION_PING_AGE_MS) {
                             pingCompanionApp(ctx, force = false)
                         }
+                    } else if (action == Intent.ACTION_POWER_CONNECTED || action == Intent.ACTION_POWER_DISCONNECTED) {
+                        IntelligenceSync.onLocalPowerChanged(ctx, charging = action == Intent.ACTION_POWER_CONNECTED)
                     }
                     refreshLocal(ctx, broadcast = true)
                 }
