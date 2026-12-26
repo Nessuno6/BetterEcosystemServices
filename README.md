@@ -4,7 +4,7 @@ An open-source, end-to-end encrypted cross-device ecosystem suite for Android (S
 
 ## Architecture
 
-Better Ecosystem Services is split into a **core app** (`:app`) and **5 standalone installable plugin APKs** that communicate with the core over a signature-protected AIDL IPC bridge (`:plugin-api`):
+Better Ecosystem Services is split into a **core app** (`:app`) and **7 standalone installable plugin APKs** that communicate with the core over a signature-protected AIDL IPC bridge (`:plugin-api`):
 
 | Module | Package ID | Release Asset | Purpose |
 |---|---|---|---|
@@ -13,12 +13,14 @@ Better Ecosystem Services is split into a **core app** (`:app`) and **5 standalo
 | `:plugin-calendar` | `com.deangelis.betterecosystemservices.plugin.calendar` | `bes-plugin-calendar.apk` | Smart Calendar Sync, daily summaries & PC AI assistant |
 | `:plugin-sharing` | `com.deangelis.betterecosystemservices.plugin.sharing` | `bes-plugin-sharing.apk` | Full-screen mirroring & single-app virtual display casting with touchback |
 | `:plugin-second-screen` | `com.deangelis.betterecosystemservices.plugin.secondscreen` | `bes-plugin-second-screen.apk` | Miracast wireless display sink for Windows (`Win+K`) & Samsung DeX |
-| `:plugin-storage` | `com.deangelis.betterecosystemservices.plugin.storage` | `bes-plugin-storage.apk` | Encrypted LAN file browser & transfer |
+| `:plugin-storage` | `com.deangelis.betterecosystemservices.plugin.storage` | `bes-plugin-storage.apk` | Encrypted LAN file browser & SAF provider (Wayfinder integration) |
+| `:plugin-connected-devices` | `com.deangelis.betterecosystemservices.plugin.connecteddevices` | `bes-plugin-connected-devices.apk` | Cross-device battery levels & accessories sharing (NowBrief & BentoBar integration) |
+| `:plugin-intelligence` | `com.deangelis.betterecosystemservices.plugin.intelligence` | `bes-plugin-intelligence.apk` | System Intelligence People/Actions/Index sync, My Collection E2EE sync & Pair compute LLM offload |
 
 ## Installing Plugins & Updates
 
 - Install `bes-core.apk` from [GitHub Releases](https://github.com/Nessuno6/BetterEcosystemServices/releases/latest).
-- Open **Home** (or **About → Plugins**) to install, update, or uninstall any of the 5 plugins directly from the main repository's latest GitHub Release.
+- Open **Home** (or **About → Plugins**) to install, update, or uninstall any of the 7 plugins directly from the main repository's latest GitHub Release.
 - Open **About → Check for updates** to check for core app and plugin updates with SHA-256 verification via `manifest.json`.
 
 ## Building from Source

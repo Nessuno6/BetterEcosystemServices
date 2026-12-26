@@ -25,18 +25,35 @@ jobs:
       - name: Setup Gradle
         uses: gradle/actions/setup-gradle@v4
 
-      - name: Build core and plugin APKs
+      - name: Restore signing keystore (if configured)
+        id: keystore
+        env:
+          KEYSTORE_B64: ${{ secrets.ANDROID_DEBUG_KEYSTORE_B64 }}
+        run: |
+          if [ -n "$KEYSTORE_B64" ]; then
+            mkdir -p "$HOME/.android"
+            printf '%s' "$KEYSTORE_B64" | base64 -d > "$HOME/.android/debug.keystore"
+            echo "configured=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "configured=false" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Run unit tests & build core + all 7 plugin APKs
         run: |
           chmod +x ./gradlew
-          ./gradlew :app:assembleDebug \
+          ./gradlew :app:testDebugUnitTest \
+            :plugin-connected-devices:testDebugUnitTest \
+            :plugin-intelligence:testDebugUnitTest \
+            :app:assembleDebug \
             :plugin-notifications:assembleDebug \
             :plugin-calendar:assembleDebug \
             :plugin-sharing:assembleDebug \
             :plugin-second-screen:assembleDebug \
             :plugin-storage:assembleDebug \
-            :plugin-connected-devices:assembleDebug
+            :plugin-connected-devices:assembleDebug \
+            :plugin-intelligence:assembleDebug
 
-      - name: Package release assets and manifest.json
+      - name: Package release assets and v2 manifest.json
         run: |
           mkdir -p release-assets
           cp app/build/outputs/apk/debug/app-debug.apk release-assets/bes-core.apk
@@ -46,13 +63,16 @@ jobs:
           cp plugin-second-screen/build/outputs/apk/debug/plugin-second-screen-debug.apk release-assets/bes-plugin-second-screen.apk
           cp plugin-storage/build/outputs/apk/debug/plugin-storage-debug.apk release-assets/bes-plugin-storage.apk
           cp plugin-connected-devices/build/outputs/apk/debug/plugin-connected-devices-debug.apk release-assets/bes-plugin-connected-devices.apk
+          cp plugin-intelligence/build/outputs/apk/debug/plugin-intelligence-debug.apk release-assets/bes-plugin-intelligence.apk
 
           python3 - << 'EOF'
           import hashlib, json, os, re
-          tag = os.environ.get("GITHUB_REF_NAME", "v3.0.0")
-          ver_name = tag.lstrip("v")
-          parts = [int(x) for x in re.findall(r"\d+", ver_name)]
-          ver_code = parts[0] * 10 + (parts[1] if len(parts) > 1 else 0) if parts else 30
+
+          def read_gradle_version(module_dir):
+              txt = open(f"{module_dir}/build.gradle.kts", encoding="utf-8").read()
+              vc = int(re.search(r"versionCode\s*=\s*(\d+)", txt).group(1))
+              vn = re.search(r'versionName\s*=\s*"([^"]+)"', txt).group(1)
+              return vc, vn
 
           def sha(path):
               h = hashlib.sha256()
@@ -61,39 +81,53 @@ jobs:
                       h.update(chunk)
               return h.hexdigest()
 
-          plugins = {
-              "notifications": "bes-plugin-notifications.apk",
-              "calendar": "bes-plugin-calendar.apk",
-              "sharing": "bes-plugin-sharing.apk",
-              "second_screen": "bes-plugin-second-screen.apk",
-              "files": "bes-plugin-storage.apk",
-              "connected_devices": "bes-plugin-connected-devices.apk",
-          }
+          core_vc, core_vn = read_gradle_version("app")
+          min_core_vc = 40
+
+          plugin_defs = [
+              ("notifications",     "plugin-notifications",     "bes-plugin-notifications.apk",     "com.deangelis.betterecosystemservices.plugin.notifications",    "Notification sync"),
+              ("calendar",          "plugin-calendar",          "bes-plugin-calendar.apk",          "com.deangelis.betterecosystemservices.plugin.calendar",         "Smart Calendar Sync"),
+              ("sharing",           "plugin-sharing",           "bes-plugin-sharing.apk",           "com.deangelis.betterecosystemservices.plugin.sharing",          "Screen sharing"),
+              ("second_screen",     "plugin-second-screen",     "bes-plugin-second-screen.apk",     "com.deangelis.betterecosystemservices.plugin.secondscreen",     "Second screen"),
+              ("files",             "plugin-storage",           "bes-plugin-storage.apk",           "com.deangelis.betterecosystemservices.plugin.storage",          "Storage"),
+              ("connected_devices", "plugin-connected-devices", "bes-plugin-connected-devices.apk", "com.deangelis.betterecosystemservices.plugin.connecteddevices", "Connected devices"),
+              ("intelligence",      "plugin-intelligence",      "bes-plugin-intelligence.apk",      "com.deangelis.betterecosystemservices.plugin.intelligence",     "Intelligence sync"),
+          ]
+
+          plugins_obj = {}
+          for pid, mod, asset, pkg, display in plugin_defs:
+              vc, vn = read_gradle_version(mod)
+              plugins_obj[pid] = {
+                  "asset": asset,
+                  "packageName": pkg,
+                  "displayName": display,
+                  "versionCode": vc,
+                  "versionName": vn,
+                  "minVersionCode": vc,
+                  "minCoreVersionCode": min_core_vc,
+                  "sha256": sha(f"release-assets/{asset}"),
+              }
+
           manifest = {
-              "versionCode": ver_code,
-              "versionName": ver_name,
+              "versionCode": core_vc,
+              "versionName": core_vn,
+              "apiVersion": 2,
               "core": {
                   "asset": "bes-core.apk",
-                  "versionCode": ver_code,
-                  "versionName": ver_name,
+                  "packageName": "com.deangelis.betterecosystemservices",
+                  "versionCode": core_vc,
+                  "versionName": core_vn,
                   "sha256": sha("release-assets/bes-core.apk"),
               },
-              "plugins": {
-                  pid: {
-                      "asset": asset,
-                      "versionCode": ver_code,
-                      "versionName": ver_name,
-                      "sha256": sha(f"release-assets/{asset}"),
-                  }
-                  for pid, asset in plugins.items()
-              },
+              "plugins": plugins_obj,
           }
-          with open("release-assets/manifest.json", "w") as f:
+          with open("release-assets/manifest.json", "w", encoding="utf-8") as f:
               json.dump(manifest, f, indent=2)
+              f.write("\n")
           EOF
 
       - name: Publish GitHub Release
-        if: startsWith(github.ref, 'refs/tags/v')
+        if: startsWith(github.ref, 'refs/tags/v') && steps.keystore.outputs.configured == 'true'
         uses: softprops/action-gh-release@v2
         with:
           generate_release_notes: true
