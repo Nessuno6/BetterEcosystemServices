@@ -30,7 +30,7 @@ class PluginBusRoutingTest {
             assertEquals("type=$t", BesPluginContract.Plugin.ConnectedDevices, PluginBus.routeMessageType(t))
         }
         // Intelligence sync
-        for (t in listOf("intelligence", "intelligenceReq", "intelCap", "intelCapReq", "intelIndexSync", "intelIndexReq", "intelOffloadBatch", "intelOffloadResult", "intelOffloadBusy", "intelLlmReq", "intelLlmRes")) {
+        for (t in listOf("intelligence", "intelligenceReq", "intelProposalsSync", "intelProposalsReq", "intelCap", "intelCapReq", "intelIndexSync", "intelIndexReq", "intelOffloadBatch", "intelOffloadResult", "intelOffloadBusy", "intelLlmReq", "intelLlmRes")) {
             assertEquals("type=$t", BesPluginContract.Plugin.Intelligence, PluginBus.routeMessageType(t))
         }
     }

@@ -100,6 +100,7 @@ object BesPluginContract {
             description = "Sync System Intelligence, My Collection items, and on-demand Wi-Fi/5G peer LLM offload.",
             defaultMessageTypes = setOf(
                 "intelligence", "intelligenceReq",
+                "intelProposalsSync", "intelProposalsReq",
                 "intelCap", "intelCapReq",
                 "intelIndexSync", "intelIndexReq",
                 "intelOffloadBatch", "intelOffloadResult", "intelOffloadBusy",

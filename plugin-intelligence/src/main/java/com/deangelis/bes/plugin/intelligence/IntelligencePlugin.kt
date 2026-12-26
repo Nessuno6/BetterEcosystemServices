@@ -97,6 +97,7 @@ class IntelligencePluginService : BaseBesPluginService() {
             "si_broadcast" -> {
                 when (args.optString("action")) {
                     IntelligenceSync.ACTION_SI_PEOPLE_CHANGED -> IntelligenceSync.onLocalPeopleChanged(applicationContext)
+                    IntelligenceSync.ACTION_SI_PROPOSALS_CHANGED -> IntelligenceSync.onLocalProposalsChanged(applicationContext)
                     IntelligenceSync.ACTION_SI_NIGHTTIME_SYNC_READY -> IntelligenceSync.onNighttimeSyncReady(applicationContext)
                     IntelligenceSync.ACTION_SI_REQUEST_PEER_OFFLOAD -> IntelligenceSync.onPeerOffloadRequested(applicationContext, manual = false)
                     CollectionSync.ACTION_COLLECTION_CHANGED -> CollectionSync.onLocalCollectionChanged(applicationContext)
@@ -155,6 +156,7 @@ class IntelligenceChangedReceiver : BroadcastReceiver() {
     override fun onReceive(context: Context, intent: Intent) {
         when (intent.action) {
             IntelligenceSync.ACTION_SI_PEOPLE_CHANGED -> IntelligenceSync.onLocalPeopleChanged(context)
+            IntelligenceSync.ACTION_SI_PROPOSALS_CHANGED -> IntelligenceSync.onLocalProposalsChanged(context)
             IntelligenceSync.ACTION_SI_NIGHTTIME_SYNC_READY -> IntelligenceSync.onNighttimeSyncReady(context)
             IntelligenceSync.ACTION_SI_REQUEST_PEER_OFFLOAD -> IntelligenceSync.onPeerOffloadRequested(context, manual = false)
             CollectionSync.ACTION_COLLECTION_CHANGED -> CollectionSync.onLocalCollectionChanged(context)

@@ -109,6 +109,8 @@ object IntelligenceSync {
 
     internal const val METHOD_EXPORT_PEOPLE = "export_people_sync"
     internal const val METHOD_IMPORT_PEOPLE = "import_people_sync"
+    internal const val METHOD_EXPORT_PROPOSALS = "export_proposals_sync"
+    internal const val METHOD_IMPORT_PROPOSALS = "import_proposals_sync"
     internal const val METHOD_EXPORT_INDEX = "export_index_sync"
     internal const val METHOD_IMPORT_INDEX = "import_index_sync"
     internal const val METHOD_GET_COMPUTE_STATUS = "get_compute_status"
@@ -118,6 +120,7 @@ object IntelligenceSync {
     internal const val METHOD_RUN_PEER_LLM_PROMPT = "run_peer_llm_prompt"
 
     const val ACTION_SI_PEOPLE_CHANGED = "com.nessuno6.systemintelligence.ACTION_PEOPLE_CHANGED"
+    const val ACTION_SI_PROPOSALS_CHANGED = "com.nessuno6.systemintelligence.ACTION_PROPOSALS_CHANGED"
     const val ACTION_SI_NIGHTTIME_SYNC_READY = "com.nessuno6.systemintelligence.ACTION_NIGHTTIME_SYNC_READY"
     const val ACTION_SI_REQUEST_PEER_OFFLOAD = "com.nessuno6.systemintelligence.ACTION_REQUEST_PEER_OFFLOAD"
 
@@ -138,6 +141,7 @@ object IntelligenceSync {
     private val workerBusy = AtomicBoolean(false)
 
     @Volatile private var localChangeJob: Job? = null
+    @Volatile private var localProposalsChangeJob: Job? = null
     @Volatile private var lastAutoOffloadAtMs = 0L
     @Volatile private var powerReceiverRegistered = false
 
@@ -280,6 +284,8 @@ object IntelligenceSync {
         scope.launch {
             pushPeopleToPeer(appCtx, peerId)
             BesCoreClient.sendTo(appCtx, peerId, JSONObject().put("t", "intelligenceReq"))
+            pushProposalsToPeer(appCtx, peerId)
+            BesCoreClient.sendTo(appCtx, peerId, JSONObject().put("t", "intelProposalsReq"))
             val local = queryLocalComputeStatus(appCtx)
             if (local.isNightWindow && IntelligencePrefs.nightIndexSync(appCtx) && local.nightSyncEnabled) {
                 maybePushIndexToPeer(appCtx, peerId, force = false)
@@ -344,6 +350,18 @@ object IntelligenceSync {
         }
     }
 
+    fun onLocalProposalsChanged(ctx: Context) {
+        val appCtx = ctx.applicationContext
+        ensureStarted(appCtx)
+        if (!IntelligencePrefs.autoSync(appCtx)) return
+        BesCoreClient.wakeAndStart(appCtx)
+        localProposalsChangeJob?.cancel()
+        localProposalsChangeJob = scope.launch {
+            delay(1_200L)
+            broadcastProposalsSnapshot(appCtx)
+        }
+    }
+
     fun syncNow(ctx: Context) {
         val appCtx = ctx.applicationContext
         ensureStarted(appCtx)
@@ -367,6 +385,16 @@ object IntelligenceSync {
                 _state.update { it.copy(localPeopleCount = count) }
             }
 
+            val proposalsExported = exportProposalsSnapshot(appCtx)
+            if (proposalsExported != null) {
+                val (json, count) = proposalsExported
+                BesCoreClient.send(
+                    appCtx,
+                    JSONObject().put("t", "intelProposalsSync").put("data", json).put("count", count),
+                )
+                BesCoreClient.send(appCtx, JSONObject().put("t", "intelProposalsReq"))
+            }
+
             val itemsSent = if (IntelligencePrefs.nightIndexSync(appCtx)) {
                 val n = pushIndexToAllPeers(appCtx, force = true)
                 BesCoreClient.send(appCtx, JSONObject().put("t", "intelIndexReq"))
@@ -375,7 +403,7 @@ object IntelligenceSync {
                 0
             }
 
-            val succeeded = peopleExported != null || itemsSent > 0
+            val succeeded = peopleExported != null || proposalsExported != null || itemsSent > 0
             _state.update {
                 if (succeeded) {
                     it.copy(
@@ -411,6 +439,15 @@ object IntelligenceSync {
                 val data = msg.optString("data")
                 if (data.isBlank()) return
                 scope.launch { importPeopleFromPeer(appCtx, senderName, data) }
+            }
+            "intelProposalsReq" -> {
+                if (!IntelligencePrefs.autoSync(appCtx)) return
+                scope.launch { pushProposalsToPeer(appCtx, senderId) }
+            }
+            "intelProposalsSync" -> {
+                val data = msg.optString("data")
+                if (data.isBlank()) return
+                scope.launch { importProposalsFromPeer(appCtx, senderId, senderName, data) }
             }
             "intelCapReq" -> {
                 scope.launch { sendCapability(appCtx, toPeerId = senderId) }
@@ -1056,6 +1093,18 @@ object IntelligenceSync {
         _state.update { it.copy(localPeopleCount = count) }
     }
 
+    private fun broadcastProposalsSnapshot(ctx: Context) {
+        val exported = exportProposalsSnapshot(ctx) ?: return
+        val (json, count) = exported
+        BesCoreClient.send(ctx, JSONObject().put("t", "intelProposalsSync").put("data", json).put("count", count))
+    }
+
+    private fun pushProposalsToPeer(ctx: Context, peerId: String) {
+        val exported = exportProposalsSnapshot(ctx) ?: return
+        val (json, count) = exported
+        BesCoreClient.sendTo(ctx, peerId, JSONObject().put("t", "intelProposalsSync").put("data", json).put("count", count))
+    }
+
     private fun maybePushIndexToPeer(ctx: Context, peerId: String, force: Boolean): Int {
         val now = System.currentTimeMillis()
         val last = lastIndexSyncByPeer[peerId] ?: 0L
@@ -1102,6 +1151,18 @@ object IntelligenceSync {
         null
     } catch (t: Throwable) {
         _state.update { it.copy(lastError = "Could not read System Intelligence: ${t.message}") }
+        null
+    }
+
+    private fun exportProposalsSnapshot(ctx: Context): Pair<String, Int>? = try {
+        val res = ctx.contentResolver.call(SI_PROVIDER_URI, METHOD_EXPORT_PROPOSALS, null, null)
+        val json = res?.getString("json")
+        val count = res?.getInt("count", 0) ?: 0
+        if (json.isNullOrBlank()) null else json to count
+    } catch (se: SecurityException) {
+        _state.update { it.copy(lastError = "Approve BES · Intelligence sync in System Intelligence → Privacy") }
+        null
+    } catch (_: Throwable) {
         null
     }
 
@@ -1187,6 +1248,38 @@ object IntelligenceSync {
             _state.update { it.copy(lastError = "Approve BES · Intelligence sync in System Intelligence → Privacy") }
         } catch (t: Throwable) {
             _state.update { it.copy(lastError = "Import failed: ${t.message}") }
+        }
+    }
+
+    private fun importProposalsFromPeer(ctx: Context, peerId: String, peerName: String, json: String) {
+        try {
+            val extras = Bundle().apply {
+                putString("json", json)
+                putString("peer_id", peerId)
+                putString("peer_name", peerName)
+            }
+            val res = ctx.contentResolver.call(SI_PROVIDER_URI, METHOD_IMPORT_PROPOSALS, json, extras)
+            val inserted = res?.getInt("inserted", 0) ?: 0
+            val updated = res?.getInt("updated", 0) ?: 0
+            val deleted = res?.getInt("deleted", 0) ?: 0
+            if (inserted > 0 || updated > 0 || deleted > 0) {
+                val parts = buildList {
+                    if (inserted > 0) add("$inserted new")
+                    if (updated > 0) add("$updated updated")
+                    if (deleted > 0) add("$deleted removed")
+                }
+                _state.update {
+                    it.copy(
+                        lastSyncAtMs = System.currentTimeMillis(),
+                        lastPeerName = peerName,
+                        lastSummary = "Synced actions with $peerName · ${parts.joinToString(", ")}",
+                        lastError = "",
+                    )
+                }
+            }
+        } catch (se: SecurityException) {
+            _state.update { it.copy(lastError = "Approve BES · Intelligence sync in System Intelligence → Privacy") }
+        } catch (_: Throwable) {
         }
     }
 
