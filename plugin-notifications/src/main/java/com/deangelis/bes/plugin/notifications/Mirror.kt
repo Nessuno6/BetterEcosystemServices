@@ -319,6 +319,7 @@ object Mirror {
             .setAutoCancel(kind == null)
             .setOngoing(kind != null)
             .setOnlyAlertOnce(m.optBoolean("alertOnce") || kind != null)
+            .setVisibility(if (kind != null) NotificationCompat.VISIBILITY_PUBLIC else NotificationCompat.VISIBILITY_PRIVATE)
             .setContentIntent(contentIntent)
             .addExtras(Bundle().apply {
                 putString(EXTRA_REMOTE_KEY, key)
@@ -341,7 +342,7 @@ object Mirror {
                 }
             })
         if (isSamsung) {
-            (mediaArt ?: contentLargeBitmap)?.let { b.setLargeIcon(it) }
+            if (!useLiveMedia) contentLargeBitmap?.let { b.setLargeIcon(it) }
         } else {
             (mediaArt ?: large)?.let { b.setLargeIcon(it) }
         }
@@ -582,15 +583,20 @@ object Mirror {
     }
 
     private fun ongoingChannel(nm: NotificationManager, kind: OngoingKind): String {
-        if (nm.getNotificationChannel(kind.channelId) == null) {
+        val existing = nm.getNotificationChannel(kind.channelId)
+        if (existing == null) {
             nm.createNotificationChannelGroup(NotificationChannelGroup(ONGOING_GROUP, "Persistent notifications"))
             nm.createNotificationChannel(
                 NotificationChannel(kind.channelId, kind.title, kind.importance).apply {
                     description = "${kind.summary} on your other device"
                     group = ONGOING_GROUP
                     setShowBadge(false)
+                    lockscreenVisibility = Notification.VISIBILITY_PUBLIC
                 }
             )
+        } else if (existing.lockscreenVisibility != Notification.VISIBILITY_PUBLIC) {
+            existing.lockscreenVisibility = Notification.VISIBILITY_PUBLIC
+            nm.createNotificationChannel(existing)
         }
         return kind.channelId
     }
