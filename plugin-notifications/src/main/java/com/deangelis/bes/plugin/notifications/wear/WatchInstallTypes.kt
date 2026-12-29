@@ -24,7 +24,7 @@ sealed interface WatchUpdateState {
 sealed interface WatchPairingState {
     data object Idle : WatchPairingState
     data object Searching : WatchPairingState
-    data class Found(val host: String) : WatchPairingState
+    data class Found(val host: String, val port: Int) : WatchPairingState
     data object Pairing : WatchPairingState
     data object Installing : WatchPairingState
     data object Installed : WatchPairingState

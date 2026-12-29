@@ -34,6 +34,8 @@ import org.bouncycastle.operator.jcajce.JcaContentSignerBuilder
 import java.io.File
 import java.io.InputStream
 import java.math.BigInteger
+import java.net.Inet4Address
+import java.net.NetworkInterface
 import java.security.KeyFactory
 import java.security.KeyPairGenerator
 import java.security.PrivateKey
@@ -236,6 +238,22 @@ object WatchInstaller {
     @Volatile private var pairingHost: String? = null
     @Volatile private var pairingPort: Int = 0
     private val connectPorts = ConcurrentHashMap<String, Int>()
+    private var localAddresses: Set<String> = emptySet()
+
+    private fun currentLocalAddresses(): Set<String> = runCatching {
+        buildSet {
+            val ifaces = NetworkInterface.getNetworkInterfaces() ?: return@buildSet
+            while (ifaces.hasMoreElements()) {
+                val addrs = ifaces.nextElement().inetAddresses
+                while (addrs.hasMoreElements()) {
+                    val addr = addrs.nextElement()
+                    if (!addr.isLoopbackAddress && addr is Inet4Address) {
+                        addr.hostAddress?.let(::add)
+                    }
+                }
+            }
+        }
+    }.getOrDefault(emptySet())
 
     fun startPairing(context: Context) {
         val app = context.applicationContext
@@ -244,17 +262,23 @@ object WatchInstaller {
             return
         }
         stopPairing()
+        localAddresses = currentLocalAddresses()
+        pairingHost = null
+        pairingPort = 0
+        connectPorts.clear()
         _pairing.value = WatchPairingState.Searching
         val manager = app.getSystemService(NsdManager::class.java) ?: return
         nsd = manager
         discover(manager, PAIRING_SERVICE) { host, port ->
+            if (host in localAddresses) return@discover
             pairingHost = host
             pairingPort = port
-            if (_pairing.value is WatchPairingState.Searching) {
-                _pairing.value = WatchPairingState.Found(host)
+            if (_pairing.value is WatchPairingState.Searching || _pairing.value is WatchPairingState.Found) {
+                _pairing.value = WatchPairingState.Found(host, port)
             }
         }
         discover(manager, CONNECT_SERVICE) { host, port ->
+            if (host in localAddresses) return@discover
             connectPorts[host] = port
         }
     }
@@ -275,10 +299,17 @@ object WatchInstaller {
         _pairing.value = WatchPairingState.Idle
     }
 
-    fun pairAndInstall(context: Context, nodeId: String, code: String) {
+    fun pairAndInstall(
+        context: Context,
+        nodeId: String,
+        code: String,
+        manualHost: String? = null,
+        manualPort: Int? = null,
+    ) {
         val app = context.applicationContext
-        val host = pairingHost ?: return
-        val port = pairingPort
+        val host = manualHost?.trim()?.takeIf { it.isNotEmpty() } ?: pairingHost ?: return
+        val port = manualPort?.takeIf { it in 1..65535 } ?: pairingPort
+        if (port !in 1..65535) return
         _pairing.value = WatchPairingState.Pairing
         scope.launch {
             val manager = runCatching { Adb(app) }.getOrElse {
