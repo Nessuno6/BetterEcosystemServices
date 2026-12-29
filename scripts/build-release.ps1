@@ -38,6 +38,7 @@ function Get-Sha256($filePath) {
 $tasks = @()
 if ([string]::IsNullOrWhiteSpace($Plugin)) {
     $tasks += ":app:assembleDebug"
+    $tasks += ":wear:assembleDebug"
     foreach ($p in $pluginDefs) {
         $tasks += ":$($p.module):assembleDebug"
     }
@@ -46,6 +47,9 @@ if ([string]::IsNullOrWhiteSpace($Plugin)) {
 } else {
     $match = $pluginDefs | Where-Object { $_.id -eq $Plugin -or $_.module -eq $Plugin }
     if (-not $match) { throw "Unknown plugin: $Plugin" }
+    if ($match.module -eq "plugin-notifications") {
+        $tasks += ":wear:assembleDebug"
+    }
     $tasks += ":$($match.module):assembleDebug"
 }
 
@@ -58,6 +62,12 @@ $coreSrc = Join-Path $root "app\build\outputs\apk\debug\app-debug.apk"
 $coreDst = Join-Path $distDir "bes-core.apk"
 if (Test-Path $coreSrc) {
     Copy-Item $coreSrc $coreDst -Force
+}
+
+$wearSrc = Join-Path $root "wear\build\outputs\apk\debug\BesWear-debug.apk"
+$wearDst = Join-Path $distDir "bes-wear.apk"
+if (Test-Path $wearSrc) {
+    Copy-Item $wearSrc $wearDst -Force
 }
 
 foreach ($p in $pluginDefs) {

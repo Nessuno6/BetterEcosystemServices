@@ -27,6 +27,7 @@ object NotifPrefs {
     private const val KEY_ALL_TO_PCS = "all_to_pcs"
     private const val KEY_BRIDGE_APPS = "bridge_apps"
     private const val KEY_PEER_APPS = "peer_apps"
+    private const val KEY_WEAR_COMPANION = "wear_companion"
 
     data class PeerApps(
         val installed: Set<String> = emptySet(),
@@ -80,6 +81,9 @@ object NotifPrefs {
 
     fun remoteVolume(c: Context): Boolean = prefs(c).getBoolean(KEY_REMOTE_VOLUME, true)
     fun setRemoteVolume(c: Context, v: Boolean) = prefs(c).edit().putBoolean(KEY_REMOTE_VOLUME, v).apply()
+
+    fun wearCompanion(c: Context): Boolean = prefs(c).getBoolean(KEY_WEAR_COMPANION, true)
+    fun setWearCompanion(c: Context, v: Boolean) = prefs(c).edit().putBoolean(KEY_WEAR_COMPANION, v).apply()
 
     fun aiStatus(c: Context): Int = prefs(c).getInt(KEY_AI_STATUS, -1)
     fun setAiStatus(c: Context, v: Int) = prefs(c).edit().putInt(KEY_AI_STATUS, v).apply()

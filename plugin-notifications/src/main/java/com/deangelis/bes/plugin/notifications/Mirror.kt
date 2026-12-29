@@ -12,6 +12,8 @@ import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.graphics.drawable.Drawable
 import android.graphics.drawable.Icon
+import android.media.session.PlaybackState
+import android.os.Build
 import android.os.Bundle
 import android.os.SystemClock
 import android.service.notification.StatusBarNotification
@@ -21,6 +23,7 @@ import androidx.core.app.NotificationCompat
 import androidx.core.app.RemoteInput
 import androidx.core.graphics.drawable.IconCompat
 import androidx.core.graphics.drawable.toBitmap
+import com.deangelis.bes.plugin.notifications.wear.WearBridge
 import com.deangelis.bes.ui.R as UiR
 import org.json.JSONArray
 import org.json.JSONObject
@@ -34,6 +37,12 @@ object Mirror {
     private const val MAX_CHOICES = 5
     private const val MAX_ACTIONS = 3
     private const val ONGOING_GROUP = "mirror-ongoing"
+    private const val DEFAULT_ACCENT_COLOR = 0xFF387AFF.toInt()
+
+    private val isSamsung: Boolean by lazy {
+        Build.MANUFACTURER.equals("samsung", ignoreCase = true) ||
+            Build.BRAND.equals("samsung", ignoreCase = true)
+    }
 
     private val ongoingPayloads = ConcurrentHashMap<String, JSONObject>()
     private val shownContent = ConcurrentHashMap<String, Int>()
@@ -67,6 +76,8 @@ object Mirror {
         val ongoing = sbn.isOngoing || !sbn.isClearable
         val kind = if (ongoing) OngoingKind.of(ctx, sbn) else null
         val isPlayer = kind == OngoingKind.Media || kind == OngoingKind.Video
+        val sourceLarge = n.getLargeIcon()?.let { iconToBase64(ctx, it, 128) }
+        val appIcon = appIconBase64(ctx, pkg)
         return JSONObject()
             .put("t", "post")
             .put("key", sbn.key)
@@ -80,8 +91,9 @@ object Mirror {
             .put("color", n.color)
             .put("alertOnce", n.flags and Notification.FLAG_ONLY_ALERT_ONCE != 0)
             .put("small", n.smallIcon?.let { iconToBase64(ctx, it, 48) } ?: JSONObject.NULL)
-            .put("large", (n.getLargeIcon()?.let { iconToBase64(ctx, it, 128) }
-                ?: appIconBase64(ctx, pkg)) ?: JSONObject.NULL)
+            .put("appIcon", appIcon ?: JSONObject.NULL)
+            .put("large", (sourceLarge ?: appIcon) ?: JSONObject.NULL)
+            .put("contentLarge", sourceLarge != null)
             .put("ongoing", ongoing)
             .put("keep", pkg in NotifPrefs.keepOnDismiss(ctx))
             .put("kind", kind?.name ?: JSONObject.NULL)
@@ -178,13 +190,19 @@ object Mirror {
         runCatching { ctx.packageManager.getApplicationIcon(pkg) }.getOrNull()
 
     private fun appIconBase64(ctx: Context, pkg: String): String? =
-        appIcons[pkg] ?: appIcon(ctx, pkg)?.let { drawableToBase64(it, 128) }?.also { appIcons[pkg] = it }
+        appIcons[pkg] ?: appIcon(ctx, pkg)?.let { d ->
+            val bmp = runCatching { AppIconCropPolicy.renderFullSizeIcon(d, 128) }
+                .getOrElse { d.toBitmap(128, 128, Bitmap.Config.ARGB_8888) }
+            bitmapToBase64(bmp)
+        }?.also { appIcons[pkg] = it }
 
     private fun iconToBase64(ctx: Context, icon: Icon, size: Int): String? =
         runCatching { icon.loadDrawable(ctx)?.let { drawableToBase64(it, size) } }.getOrNull()
 
-    private fun drawableToBase64(d: Drawable, size: Int): String {
-        val bmp = d.toBitmap(size, size, Bitmap.Config.ARGB_8888)
+    private fun drawableToBase64(d: Drawable, size: Int): String =
+        bitmapToBase64(d.toBitmap(size, size, Bitmap.Config.ARGB_8888))
+
+    private fun bitmapToBase64(bmp: Bitmap): String {
         val out = ByteArrayOutputStream()
         bmp.compress(Bitmap.CompressFormat.PNG, 100, out)
         return Base64.encodeToString(out.toByteArray(), Base64.NO_WRAP)
@@ -213,6 +231,21 @@ object Mirror {
         val big = m.optString("big").takeIf { m.has("big") && !m.isNull("big") } ?: text
         val small = decodeBitmap(m.optString("small").takeIf { !m.isNull("small") })
         val large = decodeBitmap(m.optString("large").takeIf { !m.isNull("large") })
+        val remoteAppIcon = decodeBitmap(m.optString("appIcon").takeIf { m.has("appIcon") && !m.isNull("appIcon") })
+        val localAppIcon = if (remoteAppIcon == null && pkg.isNotEmpty()) {
+            appIcon(ctx, pkg)?.let { runCatching { AppIconCropPolicy.renderFullSizeIcon(it, 128) }.getOrNull() }
+        } else {
+            null
+        }
+        val appIconBitmap = remoteAppIcon ?: localAppIcon
+        // Separate the source app icon (shown on the LEFT on One UI) from actual content art
+        // (contact avatar, video thumbnail, etc., shown on the RIGHT only when distinct).
+        val leftIconBitmap = appIconBitmap ?: large
+        val contentLargeBitmap = when {
+            m.has("contentLarge") -> if (m.optBoolean("contentLarge")) large else null
+            remoteAppIcon != null -> large
+            else -> null
+        }
 
         val launch = ctx.packageManager.getLaunchIntentForPackage(pkg)
             ?: Intent(ctx, NotificationsPluginActivity::class.java)
@@ -221,22 +254,28 @@ object Mirror {
             PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT,
         )
 
+        val monoSmallIcon = kind?.let { IconCompat.createWithResource(ctx, it.icon) }
+            ?: small?.let { IconCompat.createWithBitmap(it) }
+            ?: IconCompat.createWithResource(ctx, UiR.drawable.ic_stat_sync)
+        val accentColor = m.optInt("color").takeIf { it != 0 } ?: DEFAULT_ACCENT_COLOR
+        val subTextJoined = listOfNotNull(
+            appName,
+            m.optString("name").takeIf { it.isNotBlank() },
+            m.optString("sub").takeIf { !m.isNull("sub") && it.isNotBlank() },
+        ).joinToString(" · ")
+
         val b = NotificationCompat.Builder(ctx, channelId)
             .setSmallIcon(
-                kind?.let { IconCompat.createWithResource(ctx, it.icon) }
-                    ?: small?.let { IconCompat.createWithBitmap(it) }
-                    ?: IconCompat.createWithResource(ctx, UiR.drawable.ic_stat_sync)
+                if (isSamsung) {
+                    leftIconBitmap?.let { IconCompat.createWithBitmap(it) } ?: monoSmallIcon
+                } else {
+                    monoSmallIcon
+                }
             )
             .setContentTitle(m.optString("title"))
             .setContentText(text)
             .setStyle(NotificationCompat.BigTextStyle().bigText(big))
-            .setSubText(
-                listOfNotNull(
-                    appName,
-                    m.optString("name").takeIf { it.isNotBlank() },
-                    m.optString("sub").takeIf { !m.isNull("sub") && it.isNotBlank() },
-                ).joinToString(" · ")
-            )
+            .setSubText(subTextJoined)
             .setWhen(m.optLong("when", System.currentTimeMillis()))
             .setShowWhen(true)
             .setAutoCancel(kind == null)
@@ -246,11 +285,36 @@ object Mirror {
             .addExtras(Bundle().apply {
                 putString(EXTRA_REMOTE_KEY, key)
                 putBoolean(EXTRA_KEEP, m.optBoolean("keep"))
+                if (isSamsung) {
+                    // On Samsung One UI, android.showSmallIcon=true replaces BES's blue bell
+                    // launcher icon on the left with smallIcon (our full-color synced app icon).
+                    putBoolean("android.showSmallIcon", true)
+                    if (kind != null) {
+                        putInt(NowBar.PREFIX + "chipBgColor", accentColor)
+                        runCatching { monoSmallIcon.toIcon(ctx) }.getOrNull()?.let {
+                            putParcelable(NowBar.PREFIX + "chipIcon", it)
+                        }
+                        leftIconBitmap?.let { Icon.createWithBitmap(it) }?.let { cardIcon ->
+                            putParcelable(NowBar.PREFIX + "cardIcon", cardIcon)
+                            putParcelable(NowBar.PREFIX + "nowbarIcon", cardIcon)
+                        }
+                    }
+                }
             })
-        large?.let { b.setLargeIcon(it) }
+        if (isSamsung) {
+            contentLargeBitmap?.let { b.setLargeIcon(it) }
+        } else {
+            large?.let { b.setLargeIcon(it) }
+        }
         m.optInt("color").takeIf { it != 0 }?.let { b.setColor(it) }
         if (silent) b.setSilent(true)
         kind?.let { b.setCategory(it.category) }
+        // When the BES Watch companion is installed and bridging ongoing/media updates natively
+        // to the Watch Now Bar (with the source app's icon), mark the phone ongoing notification
+        // local-only so Samsung's built-in bridge doesn't show a duplicate "[bell] BES · Noti..." pill.
+        if (kind != null && WearBridge.isWatchCompanionReady(ctx)) {
+            b.setLocalOnly(true)
+        }
         if (!m.has("pstyle") || m.isNull("pstyle")) m.optJSONObject("progress")?.let {
             b.setProgress(it.optInt("max"), it.optInt("value"), it.optBoolean("indeterminate"))
         }
@@ -258,7 +322,7 @@ object Mirror {
         m.optJSONObject("reply")?.let { addReplyActions(ctx, b, key, m, it) }
         m.optJSONObject("nowbar")?.let { bar ->
             bar.optJSONArray("acts")?.let { addNowBarActions(ctx, b, key, it, kind) }
-            val chipIcon = decodeBitmap(bar.optString("icon").takeIf { !bar.isNull("icon") }) ?: large
+            val barCardBmp = decodeBitmap(bar.optString("icon").takeIf { !bar.isNull("icon") }) ?: leftIconBitmap
             b.addExtras(Bundle().apply {
                 putInt(NowBar.PREFIX + "style", 1)
                 if ((0 until (bar.optJSONArray("acts")?.length() ?: 0)).any { bar.optJSONArray("acts")!!.optString(it).isNotBlank() }) {
@@ -278,7 +342,11 @@ object Mirror {
                 }
                 putString(NowBar.PREFIX + "nowbarPrimaryInfo", m.optString("title"))
                 putString(NowBar.PREFIX + "secondaryInfo", text)
-                chipIcon?.let { putParcelable(NowBar.PREFIX + "chipIcon", Icon.createWithBitmap(it)) }
+                barCardBmp?.let { Icon.createWithBitmap(it) }?.let { icon ->
+                    putParcelable(NowBar.PREFIX + "cardIcon", icon)
+                    putParcelable(NowBar.PREFIX + "nowbarIcon", icon)
+                    if (!isSamsung) putParcelable(NowBar.PREFIX + "chipIcon", icon)
+                }
             })
         }
 
@@ -287,6 +355,87 @@ object Mirror {
         if (kind != null) n = live(ctx, n, m)
         n = player(ctx, n, key, m, large)
         nm.notify(key, NOTIFICATION_ID, n)
+
+        if (kind != null) {
+            bridgeOngoingToWatch(ctx, key, m, appName, subTextJoined, accentColor, leftIconBitmap)
+        } else {
+            WearBridge.cancel(ctx, key)
+        }
+    }
+
+    private fun bridgeOngoingToWatch(
+        ctx: Context,
+        key: String,
+        m: JSONObject,
+        appName: String,
+        subText: String,
+        accentColor: Int,
+        iconBitmap: Bitmap?,
+    ) {
+        val media = m.optJSONObject("media")
+        val isMedia = media != null
+        val isPlaying = media?.optInt("state", PlaybackState.STATE_NONE) == PlaybackState.STATE_PLAYING
+        val mediaTitle = media?.optString("title")?.takeIf { !media.isNull("title") && it.isNotBlank() }
+        val mediaArtist = media?.optString("artist")?.takeIf { !media.isNull("artist") && it.isNotBlank() }
+        val title = mediaTitle ?: m.optString("title").ifBlank { appName }
+        val text = mediaArtist ?: m.optString("text")
+        val critical = m.optString("critical").takeIf { m.has("critical") && !m.isNull("critical") && it.isNotBlank() }
+        val chipText = critical ?: if (isMedia) title.take(24) else appName.ifBlank { title }.take(24)
+
+        var progress = -1
+        var progressMax = 0
+        var indeterminate = false
+        if (isMedia) {
+            val dur = media!!.optLong("duration", 0L)
+            val pos = media.optLong("position", 0L)
+            if (dur > 0L) {
+                progressMax = 100
+                progress = ((pos.toFloat() / dur.toFloat()) * 100f).toInt().coerceIn(0, 100)
+            }
+        } else {
+            m.optJSONObject("progress")?.let { p ->
+                progressMax = p.optInt("max", 0)
+                progress = p.optInt("value", -1)
+                indeterminate = p.optBoolean("indeterminate", false)
+            }
+        }
+
+        WearBridge.publish(
+            context = ctx,
+            key = key,
+            title = title,
+            text = text,
+            subText = subText,
+            appName = appName,
+            chipText = chipText,
+            accentColor = accentColor,
+            progress = progress,
+            progressMax = progressMax,
+            indeterminate = indeterminate,
+            isMedia = isMedia,
+            isPlaying = isPlaying,
+            iconBitmap = iconBitmap,
+        )
+    }
+
+    fun republishOngoingToWatch(ctx: Context) {
+        if (!NotifPrefs.wearCompanion(ctx)) {
+            WearBridge.clearAll(ctx)
+        }
+        ongoingPayloads.values.toList().forEach { payload ->
+            post(ctx, payload, silent = true)
+        }
+    }
+
+    fun dismissFromWatch(ctx: Context, key: String) {
+        if (key.isEmpty()) return
+        val keep = ongoingPayloads[key]?.optBoolean("keep", false) == true
+        cancel(ctx, key)
+        if (keep) {
+            dismissedLocally(key)
+        } else {
+            NotifHub.sendBack(ctx, key, JSONObject().put("t", "dismiss"))
+        }
     }
 
     private fun player(ctx: Context, n: Notification, key: String, m: JSONObject, art: Bitmap?): Notification {
@@ -425,6 +574,7 @@ object Mirror {
         shownContent.remove(key)
         dismissedContent.remove(key)
         MediaMirror.release(key)
+        WearBridge.cancel(ctx, key)
         ctx.getSystemService(NotificationManager::class.java).cancel(key, NOTIFICATION_ID)
     }
 
@@ -439,6 +589,7 @@ object Mirror {
             .forEach { nm.cancel(it.tag, it.id) }
         ongoingPayloads.keys.removeIf { it.startsWith(prefix) && it !in keep }
         MediaMirror.releaseAllExcept(prefix, keep)
+        WearBridge.cancelAllExcept(ctx, prefix, keep)
         incoming.forEach { post(ctx, it, silent = true) }
     }
 
@@ -448,6 +599,7 @@ object Mirror {
         nm.activeNotifications.filter { isMirror(it) && it.tag?.startsWith(prefix) == true }.forEach { cancel(ctx, it.tag) }
         ongoingPayloads.keys.removeIf { it.startsWith(prefix) }
         MediaMirror.releaseAllExcept(prefix, emptySet())
+        WearBridge.cancelAllExcept(ctx, prefix, emptySet())
     }
 
     fun removeAll(ctx: Context) {
@@ -457,6 +609,7 @@ object Mirror {
         shownContent.clear()
         dismissedContent.clear()
         MediaMirror.releaseAllExcept("", emptySet())
+        WearBridge.clearAll(ctx)
     }
 
     fun postTest(ctx: Context, from: String) {

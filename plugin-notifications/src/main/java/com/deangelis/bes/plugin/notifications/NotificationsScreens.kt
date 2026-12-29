@@ -167,6 +167,7 @@ fun NotificationSyncScreen(
     onOpenApps: () -> Unit,
     onOpenPersistent: () -> Unit,
     onOpenHistory: () -> Unit,
+    onOpenWatch: () -> Unit,
     onOpenSettings: () -> Unit,
     onOpenGeneral: () -> Unit,
 ) {
@@ -276,6 +277,14 @@ fun NotificationSyncScreen(
         item(key = "more") {
             OneUiGroup {
                 OneUiRow(
+                    title = "Galaxy Watch companion",
+                    summary = "Show synced app icons & media controls in Watch Now Bar",
+                    leading = { Icon(painterResource(UiR.drawable.ic_connected_devices), null, tint = c.primary, modifier = Modifier.size(24.dp)) },
+                    onClick = onOpenWatch,
+                    trailing = { Chevron() },
+                )
+                GroupDivider()
+                OneUiRow(
                     title = "History",
                     summary = when (history.size) {
                         0 -> "Received and sent notifications, saved on this device"
@@ -308,7 +317,12 @@ fun NotificationSyncScreen(
 // ------------------------------------------------------------------ settings screen
 
 @Composable
-fun NotificationSettingsScreen(tick: Int, onBack: () -> Unit, onOpenNotifAccess: () -> Unit) {
+fun NotificationSettingsScreen(
+    tick: Int,
+    onBack: () -> Unit,
+    onOpenNotifAccess: () -> Unit,
+    onOpenWatch: () -> Unit,
+) {
     val ctx = LocalContext.current
     val c = OneUi.colors
     var aiReplies by remember { mutableStateOf(NotifPrefs.aiReplies(ctx)) }
@@ -378,6 +392,19 @@ fun NotificationSettingsScreen(tick: Int, onBack: () -> Unit, onOpenNotifAccess:
             "Turn it off to keep the volume buttons on this device. Play, pause and seek on the mirrored player work either way.",
             key = "media-footer",
         )
+
+        sectionHeader("Galaxy Watch")
+        item(key = "watch") {
+            OneUiGroup {
+                OneUiRow(
+                    title = "Watch companion app",
+                    summary = "Install or update on Wear OS for app icons in Watch Now Bar",
+                    leading = { Icon(painterResource(UiR.drawable.ic_connected_devices), null, tint = c.primary, modifier = Modifier.size(24.dp)) },
+                    onClick = onOpenWatch,
+                    trailing = { Chevron() },
+                )
+            }
+        }
 
         if (sharingWith.isNotEmpty()) {
             sectionHeader("Notification sharing")

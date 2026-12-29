@@ -1,0 +1,8 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">BES Sync</string>
+    <string name="live_channel_name">Synced live updates</string>
+    <string name="update_channel">Companion updates</string>
+    <string name="update_ready">BES Watch update ready</string>
+    <string name="update_tap">Tap to install update</string>
+</resources>

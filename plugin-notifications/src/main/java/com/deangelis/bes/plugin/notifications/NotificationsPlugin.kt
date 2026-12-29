@@ -37,10 +37,12 @@ class NotificationsPluginActivity : OneUiPluginActivity() {
             "apps" -> AppsScreen(onBack = onBack)
             "persistent" -> PersistentScreen(tick = tick, onBack = onBack)
             "history" -> HistoryScreen(onBack = onBack)
+            "watch" -> WatchCompanionScreen(onBack = onBack)
             "settings", "set_notifications", "dev", "dev_notifications" -> NotificationSettingsScreen(
                 tick = tick,
                 onBack = onBack,
                 onOpenNotifAccess = { onNavigate("notifaccess") },
+                onOpenWatch = { onNavigate("watch") },
             )
             "notifaccess" -> NotifAccessScreen(onBack = onBack, onOpenFolder = { onNavigate("sharedfolder") })
             "sharedfolder" -> SharedFolderScreen(onBack = onBack)
@@ -50,6 +52,7 @@ class NotificationsPluginActivity : OneUiPluginActivity() {
                 onOpenApps = { onNavigate("apps") },
                 onOpenPersistent = { onNavigate("persistent") },
                 onOpenHistory = { onNavigate("history") },
+                onOpenWatch = { onNavigate("watch") },
                 onOpenSettings = { onNavigate("settings") },
                 onOpenGeneral = onOpenCoreGeneral,
             )
@@ -137,6 +140,12 @@ class NotificationsPluginService : BaseBesPluginService() {
             path = "Notification sync",
             route = "settings",
             keywords = "replies risposte gemini nano volume media",
+        ),
+        PluginSearchEntry(
+            title = "Galaxy Watch companion",
+            path = "Notification sync",
+            route = "watch",
+            keywords = "watch wear os now bar install youtube icon companion",
         ),
     )
 
