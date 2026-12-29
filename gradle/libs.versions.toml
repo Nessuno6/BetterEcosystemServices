@@ -16,15 +16,6 @@ googleId = "1.1.1"
 coroutinesPlayServices = "1.11.0"
 shizuku = "13.1.5"
 haze = "1.7.3"
-playServicesWearable = "19.0.0"
-wearOngoing = "1.1.0"
-wearRemoteInteractions = "1.1.0"
-libadb = "3.1.1"
-conscrypt = "2.5.3"
-bcpkix = "1.85"
-wearCoreKtx = "1.17.0"
-wearActivityKtx = "1.10.1"
-wearCoroutines = "1.10.2"
 
 [libraries]
 shizuku-api = { group = "dev.rikka.shizuku", name = "api", version.ref = "shizuku" }
@@ -52,15 +43,6 @@ androidx-credentials = { group = "androidx.credentials", name = "credentials", v
 androidx-credentials-play-services = { group = "androidx.credentials", name = "credentials-play-services-auth", version.ref = "credentials" }
 googleid = { group = "com.google.android.libraries.identity.googleid", name = "googleid", version.ref = "googleId" }
 kotlinx-coroutines-play-services = { group = "org.jetbrains.kotlinx", name = "kotlinx-coroutines-play-services", version.ref = "coroutinesPlayServices" }
-play-services-wearable = { group = "com.google.android.gms", name = "play-services-wearable", version.ref = "playServicesWearable" }
-androidx-wear-ongoing = { group = "androidx.wear", name = "wear-ongoing", version.ref = "wearOngoing" }
-androidx-wear-remote-interactions = { group = "androidx.wear", name = "wear-remote-interactions", version.ref = "wearRemoteInteractions" }
-libadb-android = { group = "com.github.MuntashirAkon", name = "libadb-android", version.ref = "libadb" }
-conscrypt-android = { group = "org.conscrypt", name = "conscrypt-android", version.ref = "conscrypt" }
-bcpkix = { group = "org.bouncycastle", name = "bcpkix-jdk18on", version.ref = "bcpkix" }
-wear-core-ktx = { group = "androidx.core", name = "core-ktx", version.ref = "wearCoreKtx" }
-wear-activity-ktx = { group = "androidx.activity", name = "activity-ktx", version.ref = "wearActivityKtx" }
-wear-coroutines-android = { group = "org.jetbrains.kotlinx", name = "kotlinx-coroutines-android", version.ref = "wearCoroutines" }
 
 [plugins]
 android-application = { id = "com.android.application", version.ref = "agp" }

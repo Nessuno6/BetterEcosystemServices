@@ -19,7 +19,6 @@ dependencyResolutionManagement {
     repositories {
         google()
         mavenCentral()
-        maven("https://jitpack.io")
     }
 }
 
@@ -35,5 +34,4 @@ include(
     ":plugin-storage",
     ":plugin-connected-devices",
     ":plugin-intelligence",
-    ":wear",
 )

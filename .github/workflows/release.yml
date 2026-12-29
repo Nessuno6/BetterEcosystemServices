@@ -38,7 +38,7 @@ jobs:
             echo "configured=false" >> "$GITHUB_OUTPUT"
           fi
 
-      - name: Run unit tests & build core + all 7 plugin APKs + Wear companion
+      - name: Run unit tests & build core + all 7 plugin APKs
         run: |
           chmod +x ./gradlew
           ./gradlew :app:testDebugUnitTest \
@@ -46,7 +46,6 @@ jobs:
             :plugin-connected-devices:testDebugUnitTest \
             :plugin-intelligence:testDebugUnitTest \
             :app:assembleDebug \
-            :wear:assembleDebug \
             :plugin-notifications:assembleDebug \
             :plugin-calendar:assembleDebug \
             :plugin-sharing:assembleDebug \
@@ -59,7 +58,6 @@ jobs:
         run: |
           mkdir -p release-assets
           cp app/build/outputs/apk/debug/app-debug.apk release-assets/bes-core.apk
-          cp wear/build/outputs/apk/debug/BesWear-debug.apk release-assets/bes-wear.apk
           cp plugin-notifications/build/outputs/apk/debug/plugin-notifications-debug.apk release-assets/bes-plugin-notifications.apk
           cp plugin-calendar/build/outputs/apk/debug/plugin-calendar-debug.apk release-assets/bes-plugin-calendar.apk
           cp plugin-sharing/build/outputs/apk/debug/plugin-sharing-debug.apk release-assets/bes-plugin-sharing.apk

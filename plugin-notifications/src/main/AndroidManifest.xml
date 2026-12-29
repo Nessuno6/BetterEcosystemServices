@@ -5,11 +5,6 @@
     <uses-permission android:name="com.deangelis.betterecosystemservices.permission.PLUGIN_IPC" />
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
     <uses-permission android:name="android.permission.POST_PROMOTED_NOTIFICATIONS" />
-    <uses-permission android:name="android.permission.INTERNET" />
-    <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
-    <uses-permission android:name="android.permission.ACCESS_WIFI_STATE" />
-    <!-- Runtime permission on Android 17+ for LAN mDNS & Wireless ADB to the watch (avoids stock AOSP picker). -->
-    <uses-permission android:name="android.permission.ACCESS_LOCAL_NETWORK" />
     <uses-permission
         android:name="android.permission.QUERY_ALL_PACKAGES"
         tools:ignore="QueryAllPackagesPermission" />
@@ -75,23 +70,7 @@
             android:exported="false" />
 
         <receiver
-            android:name=".MediaActionReceiver"
-            android:exported="false" />
-
-        <receiver
             android:name=".StopSharingReceiver"
             android:exported="false" />
-
-        <service
-            android:name=".wear.PhoneWearListenerService"
-            android:exported="true">
-            <intent-filter>
-                <action android:name="com.google.android.gms.wearable.MESSAGE_RECEIVED" />
-                <data
-                    android:host="*"
-                    android:pathPrefix="/bes/"
-                    android:scheme="wear" />
-            </intent-filter>
-        </service>
     </application>
 </manifest>
