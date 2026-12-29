@@ -272,7 +272,7 @@ object Mirror {
             ?: IconCompat.createWithResource(ctx, UiR.drawable.ic_stat_sync)
         val mediaObj = m.optJSONObject("media")
         val useLiveMedia = mediaObj != null &&
-            NotifPrefs.liveMediaNotification(ctx, defaultValue = WearBridge.isWatchCompanionReady(ctx))
+            NotifPrefs.liveMediaNotification(ctx, defaultValue = false)
         val mediaArt = if (useLiveMedia) {
             decodeBitmap(mediaObj!!.optString("art").takeIf { !mediaObj.isNull("art") && it.isNotEmpty() })
         } else {

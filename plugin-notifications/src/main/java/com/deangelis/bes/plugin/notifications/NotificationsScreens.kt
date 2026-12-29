@@ -328,12 +328,7 @@ fun NotificationSettingsScreen(
     var aiReplies by remember { mutableStateOf(NotifPrefs.aiReplies(ctx)) }
     var remoteVolume by remember { mutableStateOf(NotifPrefs.remoteVolume(ctx)) }
     var liveMedia by remember {
-        mutableStateOf(
-            NotifPrefs.liveMediaNotification(
-                ctx,
-                defaultValue = com.deangelis.bes.plugin.notifications.wear.WearBridge.isWatchCompanionReady(ctx),
-            )
-        )
+        mutableStateOf(NotifPrefs.liveMediaNotification(ctx, defaultValue = false))
     }
     val aiStatus by SmartReplies.status.collectAsState()
     val scope = rememberCoroutineScope()
