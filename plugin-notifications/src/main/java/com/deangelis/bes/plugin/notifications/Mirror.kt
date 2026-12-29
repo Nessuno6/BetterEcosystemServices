@@ -49,6 +49,7 @@ object Mirror {
     private val shownContent = ConcurrentHashMap<String, Int>()
     private val dismissedContent = ConcurrentHashMap<String, Int>()
     private val appIcons = ConcurrentHashMap<String, String>()
+    private val appIconColors = ConcurrentHashMap<String, Int>()
 
     private fun contentOf(m: JSONObject) = listOf("title", "text", "big", "sub").map { m.optString(it) }.hashCode()
 
@@ -209,6 +210,17 @@ object Mirror {
         return Base64.encodeToString(out.toByteArray(), Base64.NO_WRAP)
     }
 
+    private fun resolveAppIconAccentColor(pkg: String, icon: Bitmap?): Int? {
+        if (pkg.isNotEmpty()) {
+            appIconColors[pkg]?.let { cached -> return if (cached == 0) null else cached }
+        }
+        val extracted = icon?.let(AppAccentColorPolicy::extractFromBitmap)
+        if (pkg.isNotEmpty() && icon != null) {
+            appIconColors[pkg] = extracted ?: 0
+        }
+        return extracted
+    }
+
     private fun decodeBitmap(b64: String?): Bitmap? = b64?.takeIf { it.isNotEmpty() }?.let {
         runCatching { Base64.decode(it, Base64.DEFAULT).let { b -> BitmapFactory.decodeByteArray(b, 0, b.size) } }.getOrNull()
     }
@@ -278,7 +290,12 @@ object Mirror {
         } else {
             text
         }
-        val accentColor = m.optInt("color").takeIf { it != 0 } ?: DEFAULT_ACCENT_COLOR
+        val extractedIconColor = resolveAppIconAccentColor(pkg, appIconBitmap ?: leftIconBitmap)
+        val accentColor = AppAccentColorPolicy.resolveColor(
+            sourceNotificationColor = m.optInt("color"),
+            extractedAppIconColor = extractedIconColor,
+            defaultColor = DEFAULT_ACCENT_COLOR,
+        )
         val subTextJoined = listOfNotNull(
             appName,
             m.optString("name").takeIf { it.isNotBlank() },
@@ -312,6 +329,7 @@ object Mirror {
                     putBoolean("android.showSmallIcon", true)
                     if (kind != null) {
                         putInt(NowBar.PREFIX + "chipBgColor", accentColor)
+                        putInt(NowBar.PREFIX + "progressSegments.progressColor", accentColor)
                         runCatching { monoSmallIcon.toIcon(ctx) }.getOrNull()?.let {
                             putParcelable(NowBar.PREFIX + "chipIcon", it)
                         }
