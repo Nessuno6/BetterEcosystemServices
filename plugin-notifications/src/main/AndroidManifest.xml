@@ -75,6 +75,10 @@
             android:exported="false" />
 
         <receiver
+            android:name=".MediaActionReceiver"
+            android:exported="false" />
+
+        <receiver
             android:name=".StopSharingReceiver"
             android:exported="false" />
 

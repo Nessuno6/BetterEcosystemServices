@@ -13,8 +13,8 @@ android {
         applicationId = "com.deangelis.betterecosystemservices.plugin.notifications"
         minSdk = 30
         targetSdk = 36
-        versionCode = 41
-        versionName = "4.1.0"
+        versionCode = 42
+        versionName = "4.1.3"
     }
 
     sourceSets {

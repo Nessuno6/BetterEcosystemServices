@@ -327,6 +327,14 @@ fun NotificationSettingsScreen(
     val c = OneUi.colors
     var aiReplies by remember { mutableStateOf(NotifPrefs.aiReplies(ctx)) }
     var remoteVolume by remember { mutableStateOf(NotifPrefs.remoteVolume(ctx)) }
+    var liveMedia by remember {
+        mutableStateOf(
+            NotifPrefs.liveMediaNotification(
+                ctx,
+                defaultValue = com.deangelis.bes.plugin.notifications.wear.WearBridge.isWatchCompanionReady(ctx),
+            )
+        )
+    }
     val aiStatus by SmartReplies.status.collectAsState()
     val scope = rememberCoroutineScope()
     LaunchedEffect(tick) { SmartReplies.refreshStatus(ctx) }
@@ -376,6 +384,17 @@ fun NotificationSettingsScreen(
         sectionHeader("Media")
         item(key = "media") {
             OneUiGroup {
+                OneUiSwitchRow(
+                    title = "Live Notification for media",
+                    summary = "Show mirrored media with the app's icon instead of a MediaSession (removes the duplicate BES pill on Galaxy Watch)",
+                    checked = liveMedia,
+                    onCheckedChange = {
+                        liveMedia = it
+                        NotifPrefs.setLiveMediaNotification(ctx, it)
+                        Mirror.republishOngoingToWatch(ctx)
+                    },
+                )
+                GroupDivider()
                 OneUiSwitchRow(
                     title = "Control the other device's volume",
                     summary = "Volume buttons here change the volume over there while its music or video is the active player",

@@ -257,16 +257,17 @@ object WearLiveUpdateNotifier {
     }
 
     /**
-     * Wraps a bridged phone app icon into a 108x108 full-bleed AdaptiveIcon bitmap so Wear OS /
-     * Samsung Watch Now Bar masks it cleanly edge-to-edge with no gray border ring.
+     * Wraps a bridged phone app icon into a 108x108 full-bleed AdaptiveIcon bitmap, filling the
+     * outer bleed zone with the icon's own edge color (e.g. white for YouTube) so Wear OS /
+     * Samsung Watch Now Bar masks it cleanly edge-to-edge with no mismatched border ring.
      */
     private fun toAdaptiveWatchIcon(source: Bitmap, accentColor: Int): Icon {
         return runCatching {
             val size = 108
             val out = Bitmap.createBitmap(size, size, Bitmap.Config.ARGB_8888)
             val canvas = Canvas(out)
-            canvas.drawColor(accentColor)
-            val inset = 14
+            canvas.drawColor(sampleEdgeColor(source) ?: accentColor)
+            val inset = 10
             val dst = Rect(inset, inset, size - inset, size - inset)
             val paint = Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG)
             canvas.drawBitmap(source, null, dst, paint)
@@ -274,6 +275,19 @@ object WearLiveUpdateNotifier {
         }.getOrElse {
             Icon.createWithBitmap(source)
         }
+    }
+
+    private fun sampleEdgeColor(bmp: Bitmap): Int? {
+        val w = bmp.width
+        val h = bmp.height
+        if (w < 4 || h < 4) return null
+        val samples = listOf(
+            bmp.getPixel(w / 2, 1),
+            bmp.getPixel(w / 2, h - 2),
+            bmp.getPixel(1, h / 2),
+            bmp.getPixel(w - 2, h / 2),
+        ).filter { ((it ushr 24) and 0xFF) >= 220 }
+        return samples.firstOrNull()
     }
 
     private fun mapNotificationId(sourceId: Int): Int =

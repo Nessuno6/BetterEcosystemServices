@@ -28,6 +28,7 @@ object NotifPrefs {
     private const val KEY_BRIDGE_APPS = "bridge_apps"
     private const val KEY_PEER_APPS = "peer_apps"
     private const val KEY_WEAR_COMPANION = "wear_companion"
+    private const val KEY_LIVE_MEDIA = "live_media_notification"
 
     data class PeerApps(
         val installed: Set<String> = emptySet(),
@@ -84,6 +85,13 @@ object NotifPrefs {
 
     fun wearCompanion(c: Context): Boolean = prefs(c).getBoolean(KEY_WEAR_COMPANION, true)
     fun setWearCompanion(c: Context, v: Boolean) = prefs(c).edit().putBoolean(KEY_WEAR_COMPANION, v).apply()
+
+    fun liveMediaNotification(c: Context, defaultValue: Boolean): Boolean =
+        if (prefs(c).contains(KEY_LIVE_MEDIA)) prefs(c).getBoolean(KEY_LIVE_MEDIA, defaultValue)
+        else defaultValue
+
+    fun setLiveMediaNotification(c: Context, v: Boolean) =
+        prefs(c).edit().putBoolean(KEY_LIVE_MEDIA, v).apply()
 
     fun aiStatus(c: Context): Int = prefs(c).getInt(KEY_AI_STATUS, -1)
     fun setAiStatus(c: Context, v: Int) = prefs(c).edit().putInt(KEY_AI_STATUS, v).apply()

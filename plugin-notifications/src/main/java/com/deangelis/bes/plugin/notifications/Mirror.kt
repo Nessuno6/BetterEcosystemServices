@@ -5,6 +5,7 @@ import android.app.NotificationChannel
 import android.app.NotificationChannelGroup
 import android.app.NotificationManager
 import android.app.PendingIntent
+import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
@@ -257,6 +258,26 @@ object Mirror {
         val monoSmallIcon = kind?.let { IconCompat.createWithResource(ctx, it.icon) }
             ?: small?.let { IconCompat.createWithBitmap(it) }
             ?: IconCompat.createWithResource(ctx, UiR.drawable.ic_stat_sync)
+        val mediaObj = m.optJSONObject("media")
+        val useLiveMedia = mediaObj != null &&
+            NotifPrefs.liveMediaNotification(ctx, defaultValue = WearBridge.isWatchCompanionReady(ctx))
+        val mediaArt = if (useLiveMedia) {
+            decodeBitmap(mediaObj!!.optString("art").takeIf { !mediaObj.isNull("art") && it.isNotEmpty() })
+        } else {
+            null
+        }
+        val effectiveTitle = if (useLiveMedia) {
+            mediaObj!!.optString("title").takeIf { !mediaObj.isNull("title") && it.isNotBlank() }
+                ?: m.optString("title")
+        } else {
+            m.optString("title")
+        }
+        val effectiveText = if (useLiveMedia) {
+            mediaObj!!.optString("artist").takeIf { !mediaObj.isNull("artist") && it.isNotBlank() }
+                ?: text
+        } else {
+            text
+        }
         val accentColor = m.optInt("color").takeIf { it != 0 } ?: DEFAULT_ACCENT_COLOR
         val subTextJoined = listOfNotNull(
             appName,
@@ -272,12 +293,12 @@ object Mirror {
                     monoSmallIcon
                 }
             )
-            .setContentTitle(m.optString("title"))
-            .setContentText(text)
-            .setStyle(NotificationCompat.BigTextStyle().bigText(big))
+            .setContentTitle(effectiveTitle)
+            .setContentText(effectiveText)
+            .setStyle(NotificationCompat.BigTextStyle().bigText(if (useLiveMedia) effectiveText else big))
             .setSubText(subTextJoined)
             .setWhen(m.optLong("when", System.currentTimeMillis()))
-            .setShowWhen(true)
+            .setShowWhen(!useLiveMedia)
             .setAutoCancel(kind == null)
             .setOngoing(kind != null)
             .setOnlyAlertOnce(m.optBoolean("alertOnce") || kind != null)
@@ -302,11 +323,11 @@ object Mirror {
                 }
             })
         if (isSamsung) {
-            contentLargeBitmap?.let { b.setLargeIcon(it) }
+            (mediaArt ?: contentLargeBitmap)?.let { b.setLargeIcon(it) }
         } else {
-            large?.let { b.setLargeIcon(it) }
+            (mediaArt ?: large)?.let { b.setLargeIcon(it) }
         }
-        m.optInt("color").takeIf { it != 0 }?.let { b.setColor(it) }
+        b.setColor(accentColor)
         if (silent) b.setSilent(true)
         kind?.let { b.setCategory(it.category) }
         // When the BES Watch companion is installed and bridging ongoing/media updates natively
@@ -315,7 +336,10 @@ object Mirror {
         if (kind != null && WearBridge.isWatchCompanionReady(ctx)) {
             b.setLocalOnly(true)
         }
-        if (!m.has("pstyle") || m.isNull("pstyle")) m.optJSONObject("progress")?.let {
+        if (useLiveMedia) {
+            addMediaActions(ctx, b, key, mediaObj!!)
+        }
+        if (!useLiveMedia && (!m.has("pstyle") || m.isNull("pstyle"))) m.optJSONObject("progress")?.let {
             b.setProgress(it.optInt("max"), it.optInt("value"), it.optBoolean("indeterminate"))
         }
         m.optJSONObject("chrono")?.let { b.setUsesChronometer(true).setChronometerCountDown(it.optBoolean("down")) }
@@ -352,8 +376,13 @@ object Mirror {
 
         if (kind != null) ongoingPayloads[key] = m else ongoingPayloads.remove(key)
         var n = b.build()
-        if (kind != null) n = live(ctx, n, m)
-        n = player(ctx, n, key, m, large)
+        if (useLiveMedia) {
+            MediaMirror.release(key)
+            n = liveMedia(ctx, n, mediaObj!!, effectiveTitle.ifBlank { appName }, accentColor)
+        } else {
+            if (kind != null) n = live(ctx, n, m)
+            n = player(ctx, n, key, m, large)
+        }
         nm.notify(key, NOTIFICATION_ID, n)
 
         if (kind != null) {
@@ -452,6 +481,47 @@ object Mirror {
                 .setShowWhen(false)
                 .build()
         }.getOrDefault(n)
+    }
+
+    private fun liveMedia(
+        ctx: Context,
+        n: Notification,
+        media: JSONObject,
+        chipText: String,
+        accentColor: Int,
+    ): Notification = runCatching {
+        val b = Notification.Builder.recoverBuilder(ctx, n)
+            .setRequestPromotedOngoing(true)
+            .setShortCriticalText(chipText.take(24))
+        val dur = media.optLong("duration", 0L)
+        val pos = media.optLong("position", 0L)
+        if (dur > 0L) {
+            val pct = ((pos.toFloat() / dur.toFloat()) * 100f).toInt().coerceIn(0, 100)
+            val style = Notification.ProgressStyle()
+                .setStyledByProgress(true)
+                .setProgressSegments(listOf(Notification.ProgressStyle.Segment(100).setColor(accentColor)))
+                .setProgress(pct)
+            b.setStyle(style)
+        }
+        b.build()
+    }.getOrDefault(n)
+
+    private fun addMediaActions(ctx: Context, b: NotificationCompat.Builder, key: String, media: JSONObject) {
+        val isPlaying = media.optInt("state", PlaybackState.STATE_NONE) == PlaybackState.STATE_PLAYING
+        val transparent = IconCompat.createWithBitmap(Bitmap.createBitmap(1, 1, Bitmap.Config.ARGB_8888))
+        fun mediaPi(cmd: String, slot: Int): PendingIntent = PendingIntent.getBroadcast(
+            ctx,
+            "$key#media#$slot".hashCode(),
+            Intent(ctx, MediaActionReceiver::class.java)
+                .putExtra(EXTRA_REMOTE_KEY, key)
+                .putExtra(EXTRA_MEDIA_CMD, cmd),
+            PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT,
+        )
+        b.addAction(NotificationCompat.Action.Builder(transparent, "\u23EE\uFE0E", mediaPi("prev", 1)).build())
+        val toggleCmd = if (isPlaying) "pause" else "play"
+        val toggleLabel = if (isPlaying) "\u2016\uFE0E" else "\u25B6\uFE0E"
+        b.addAction(NotificationCompat.Action.Builder(transparent, toggleLabel, mediaPi(toggleCmd, 2)).build())
+        b.addAction(NotificationCompat.Action.Builder(transparent, "\u23ED\uFE0E", mediaPi("next", 3)).build())
     }
 
     private fun live(ctx: Context, n: Notification, m: JSONObject): Notification {
@@ -650,6 +720,15 @@ object Mirror {
     }
 
     const val EXTRA_REMOTE_KEY = "com.deangelis.bes.plugin.notifications.REMOTE_KEY"
+    const val EXTRA_MEDIA_CMD = "com.deangelis.bes.plugin.notifications.MEDIA_CMD"
     private const val EXTRA_KEEP = "com.deangelis.bes.plugin.notifications.KEEP_ON_DISMISS"
     private const val EXTRA_DETACHED = "com.deangelis.bes.plugin.notifications.DETACHED"
+}
+
+class MediaActionReceiver : BroadcastReceiver() {
+    override fun onReceive(ctx: Context, intent: Intent) {
+        val key = intent.getStringExtra(Mirror.EXTRA_REMOTE_KEY) ?: return
+        val cmd = intent.getStringExtra(Mirror.EXTRA_MEDIA_CMD) ?: return
+        NotifHub.sendBack(ctx.applicationContext, key, JSONObject().put("t", "media").put("cmd", cmd).put("pos", 0L))
+    }
 }
