@@ -31,6 +31,7 @@
             android:exported="true"
             android:launchMode="singleTop"
             android:resizeableActivity="true"
+            android:windowSoftInputMode="adjustResize"
             android:configChanges="screenSize|smallestScreenSize|screenLayout|orientation|keyboardHidden|density|uiMode">
             <intent-filter>
                 <action android:name="com.deangelis.betterecosystemservices.ACTION_OPEN_PLUGIN" />

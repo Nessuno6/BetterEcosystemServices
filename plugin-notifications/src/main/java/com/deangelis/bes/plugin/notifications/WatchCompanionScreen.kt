@@ -16,6 +16,7 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
@@ -36,10 +37,9 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardType
-import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.sp
 import androidx.core.content.ContextCompat
 import com.deangelis.bes.plugin.notifications.wear.WatchAppStatus
 import com.deangelis.bes.plugin.notifications.wear.WatchEntry
@@ -143,14 +143,17 @@ fun WatchCompanionScreen(onBack: () -> Unit) {
     ) {
         val activePairNode = pairingNodeId
         if (activePairNode != null) {
-            sectionHeader("Steps on your watch")
-            item(key = "pair-steps") {
-                OneUiGroup {
-                    StepRow(1, "Connect your watch to the same Wi-Fi network as this phone")
-                    GroupDivider(start = 52.dp)
-                    StepRow(2, "Open Settings → Developer options → Wireless debugging")
-                    GroupDivider(start = 52.dp)
-                    StepRow(3, "Tap Pair new device to show the 6-digit pairing code")
+            val showStepsFirst = localNetGranted && (pairingState is WatchPairingState.Idle || pairingState is WatchPairingState.Searching)
+            if (showStepsFirst) {
+                sectionHeader("Steps on your watch")
+                item(key = "pair-steps") {
+                    OneUiGroup {
+                        StepRow(1, "Connect your watch to the same Wi-Fi network as this phone")
+                        GroupDivider(start = 52.dp)
+                        StepRow(2, "Open Settings → Developer options → Wireless debugging")
+                        GroupDivider(start = 52.dp)
+                        StepRow(3, "Tap Pair new device to show the 6-digit pairing code")
+                    }
                 }
             }
 
@@ -254,13 +257,17 @@ fun WatchCompanionScreen(onBack: () -> Unit) {
                                     value = pairingCode,
                                     onValueChange = { pairingCode = it.filter(Char::isDigit).take(6) },
                                     placeholder = "6-digit pairing code",
-                                    textStyle = OneUi.type.listPrimary.copy(
-                                        fontSize = 20.sp,
-                                        fontWeight = FontWeight.SemiBold,
-                                        letterSpacing = 4.sp,
-                                        textAlign = TextAlign.Center,
+                                    keyboardOptions = KeyboardOptions(
+                                        keyboardType = KeyboardType.Number,
+                                        imeAction = ImeAction.Done,
                                     ),
-                                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                                    keyboardActions = KeyboardActions(
+                                        onDone = {
+                                            if (pairingCode.length == 6) {
+                                                WatchInstaller.pairAndInstall(ctx, activePairNode, pairingCode)
+                                            }
+                                        },
+                                    ),
                                 )
                                 OneUiButton(
                                     text = "Pair & Install",
