@@ -79,15 +79,15 @@ object CloudSync {
     private const val OFFLINE_DELAY_MS = 10_000L
 
     /**
-     * Firebase bills far more than the raw payload we send: TLS framing, the JSON node's own keys,
-     * base64 inflation, presence/keepalive traffic, and listeners re-reading. Only relay traffic is
-     * ever counted (LAN notifications never reach here), and we scale what we count up by 500% to
-     * stay on the safe side of the free 10 GB.
+     * Firebase bills slightly more than the raw Base64 payload we receive (TLS framing, JSON keys,
+     * presence/keepalive traffic, and listener re-reads). Only relay traffic is ever counted (LAN
+     * notifications never reach here), and we scale by 1.5x for a safe margin below the free 10 GB.
      */
-    private const val ESTIMATE_MULTIPLIER = 6
+    private const val ESTIMATE_MULTIPLIER = 1.5
 
     data class State(
         val signedIn: Boolean = false,
+        val uid: String? = null,
         val email: String? = null,
         val enabled: Boolean = false,
         val connected: Boolean = false,
@@ -216,7 +216,7 @@ object CloudSync {
         val user = auth.currentUser
         val enabled = effectiveEnabled(user != null)
         _state.update {
-            it.copy(signedIn = user != null, email = user?.email, enabled = enabled, auto = SyncPrefs.autoCloud(app), onWifi = onWifi, trusted = trusted, fallback = fallback)
+            it.copy(signedIn = user != null, uid = user?.uid, email = user?.email, enabled = enabled, auto = SyncPrefs.autoCloud(app), onWifi = onWifi, trusted = trusted, fallback = fallback)
         }
         // With the relay off and no screen showing the quota nothing stays attached, so Firebase
         // closes its connection when idle instead of keeping the radio awake all day.
@@ -280,7 +280,7 @@ object CloudSync {
                 // A leftover from before: delete it unread, the sender's fresh snapshot replaces it.
                 val sent = s.child("t").getValue(Long::class.java) ?: 0L
                 if (System.currentTimeMillis() + serverOffset - sent > MAX_AGE_MS) return
-                count((data.length + OVERHEAD_BYTES) * ESTIMATE_MULTIPLIER)
+                count(((data.length + OVERHEAD_BYTES) * ESTIMATE_MULTIPLIER).toInt())
                 runCatching { Base64.decode(data, Base64.NO_WRAP) }.getOrNull()?.let { deliver?.invoke(it) }
             }
             override fun onChildChanged(s: DataSnapshot, previous: String?) {}
@@ -395,13 +395,7 @@ object CloudSync {
 
     // ------------------------------------------------------- developer unlock
 
-    /** Quota overrides are managed server-side in Firebase RTDB (no hardcoded client password). */
-    fun unlock(@Suppress("UNUSED_PARAMETER") password: String): Boolean = false
-
-    fun relock() {
-        val uid = auth.currentUser?.uid ?: return
-        db.getReference("users").child(uid).child("unlimited").removeValue()
-    }
+    /** Quota overrides are managed server-side in Firebase RTDB (users/{uid}/unlimited). */
 
     /** Stops the relay (pairing removed or changed). Quota screens can still watch the counters. */
     @Synchronized

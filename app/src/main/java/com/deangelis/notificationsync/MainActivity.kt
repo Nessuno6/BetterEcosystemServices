@@ -1072,12 +1072,9 @@ private fun ChangelogScreen(onBack: () -> Unit) {
 
 @Composable
 private fun DevGeneralScreen(onBack: () -> Unit) {
-    val ctx = LocalContext.current
     val c = OneUi.colors
     val cloud by CloudSync.state.collectAsState()
     WatchQuota()
-    var password by remember { mutableStateOf("") }
-    var wrong by remember { mutableStateOf(false) }
     val direct by WifiDirect.state.collectAsState()
 
     OneUiScreen(
@@ -1128,37 +1125,16 @@ private fun DevGeneralScreen(onBack: () -> Unit) {
                         title = "Unlocked for ${cloud.email}",
                         summary = "Internet sync keeps working past 7.5 GB on this account's devices",
                         summaryColor = c.success,
-                        trailing = { OneUiTextAction("Lock") { CloudSync.relock() } },
                     )
-                    else -> Column(Modifier.padding(24.dp), verticalArrangement = Arrangement.spacedBy(14.dp)) {
-                        Text("Unlock for ${cloud.email}", style = MaterialTheme.typography.bodyLarge, color = c.text)
-                        OneUiTextField(
-                            value = password,
-                            onValueChange = { password = it; wrong = false },
-                            placeholder = "Password",
-                            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password, autoCorrectEnabled = false),
-                            visualTransformation = PasswordVisualTransformation(),
-                        )
-                        if (wrong) Text("Wrong password", style = MaterialTheme.typography.bodyMedium, color = c.error)
-                        OneUiButton(
-                            "Unlock",
-                            onClick = {
-                                if (CloudSync.unlock(password)) {
-                                    password = ""
-                                    Toast.makeText(ctx, "Limit unlocked for this account", Toast.LENGTH_SHORT).show()
-                                } else {
-                                    wrong = true
-                                }
-                            },
-                            enabled = password.isNotEmpty(),
-                            modifier = Modifier.fillMaxWidth(),
-                        )
-                    }
+                    else -> OneUiRow(
+                        title = "Managed in Firebase Console",
+                        summary = "Set users/${cloud.uid ?: "<uid>"}/unlimited to true in Realtime Database to lift the 7.5 GB limit for ${cloud.email}",
+                    )
                 }
             }
         }
         footnote(
-            "Unlocking lifts the automatic 7.5 GB limit only for the signed-in Google account.",
+            "Quota overrides are managed server-side in Firebase Realtime Database for the signed-in Google account.",
             key = "dev-footer",
         )
     }

@@ -407,24 +407,35 @@ object SyncEngine {
         _status.update { it.copy(lastError = null) }
         true
     } catch (e: Exception) {
-        Log.w(TAG, "send $type to $id failed", e)
-        lanLost(id, link.host, link.port, e.message)
+        if (link.port != DIRECT_PORT && tryWrite(link.host, DIRECT_PORT, frame)) {
+            lanReached[id] = System.currentTimeMillis()
+            _status.update { it.copy(lastError = null) }
+            helloAt(link.host, DIRECT_PORT)
+            true
+        } else {
+            Log.w(TAG, "send $type to $id failed", e)
+            lanLost(id, link.host, link.port, e.message)
+            false
+        }
+    }
+
+    private fun tryWrite(host: InetAddress, port: Int, frame: ByteArray): Boolean = try {
+        write(host, port, frame)
+        true
+    } catch (_: Exception) {
         false
     }
 
     private fun lanLost(id: String, host: InetAddress, port: Int, why: String?) {
-        val name = _peers.value[id]?.name ?: "your device"
         var lost = false
         _status.update {
             val l = it.links[id]
             lost = l != null && l.host == host
             if (!lost) it
-            else it.copy(
-                links = it.links + (id to l!!.copy(host = null)),
-                lastError = if (CloudSync.state.value.connected) null else "Can't reach $name: $why",
-            )
+            else it.copy(links = it.links + (id to l!!.copy(host = null)))
         }
         if (!lost) return
+        Log.i(TAG, "LAN link lost for $id (${host.hostAddress}:$port): $why")
         scheduleReconnect(id, host, port)
         rediscoverSoon()
         scheduleDirectCheck(LAN_DROP_DIRECT_DELAY_MS)
@@ -446,9 +457,14 @@ object SyncEngine {
             if (_peers.value[id]?.active == false) continue
             if (!all && now - maxOf(link.lanSeen, lanReached[id] ?: 0L) < LAN_PROBE_MS) continue
             try {
-                Socket().use { it.connect(InetSocketAddress(host, link.port), 3000) }
+                Socket().use { it.connect(InetSocketAddress(host, link.port), 5000) }
                 lanReached[id] = System.currentTimeMillis()
             } catch (e: Exception) {
+                if (link.port != DIRECT_PORT && runCatching { Socket().use { it.connect(InetSocketAddress(host, DIRECT_PORT), 5000) } }.isSuccess) {
+                    lanReached[id] = System.currentTimeMillis()
+                    helloAt(host, DIRECT_PORT)
+                    continue
+                }
                 Log.i(TAG, "$id no longer answers at ${host.hostAddress}: ${e.message}")
                 lanLost(id, host, link.port, e.message)
             }
@@ -466,6 +482,8 @@ object SyncEngine {
                 reconnects.remove(id)
             } else {
                 helloAt(host, port)
+                if (port != DIRECT_PORT) helloAt(host, DIRECT_PORT)
+                if (attempt == 5 || attempt == 10 || attempt == 15) rediscoverSoon()
                 scheduleReconnect(id, host, port, attempt + 1)
             }
         }, delay, TimeUnit.MILLISECONDS)
