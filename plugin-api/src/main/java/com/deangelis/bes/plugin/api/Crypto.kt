@@ -65,7 +65,7 @@ class Crypto(secret: String) {
         private val AAD = "notifsync-v1".toByteArray()
 
         private const val HEX = "0123456789ABCDEF"
-        private const val SUGGEST_LEN = 32
+        private const val SUGGEST_LEN = 64
         const val SAFE_LEN = 12
 
         fun generateSecret(): String {

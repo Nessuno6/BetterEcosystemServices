@@ -1,0 +1,20 @@
+{
+  "name": "bes-approval-mcp",
+  "version": "1.0.0",
+  "description": "Minimal approval-requests-only desktop BES peer and MCP stdio server (LAN AES-256-GCM + Firebase RTDB relay).",
+  "type": "module",
+  "engines": {
+    "node": ">=20"
+  },
+  "scripts": {
+    "start": "node src/mcp-server.mjs",
+    "setup": "node src/cli.mjs setup",
+    "status": "node src/cli.mjs status",
+    "test": "node --test test/*.test.mjs"
+  },
+  "dependencies": {
+    "@modelcontextprotocol/sdk": "^1.12.1",
+    "bonjour-service": "^1.3.0",
+    "zod": "^3.24.2"
+  }
+}
