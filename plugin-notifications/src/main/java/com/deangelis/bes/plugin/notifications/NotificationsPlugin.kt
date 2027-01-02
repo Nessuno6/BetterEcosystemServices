@@ -70,7 +70,7 @@ class NotificationsPluginService : BaseBesPluginService() {
 
     override fun onCoreMessage(senderId: String, senderName: String, via: PeerVia, jsonPayload: String) {
         val msg = runCatching { JSONObject(jsonPayload) }.getOrNull() ?: return
-        NotifHub.onMessage(this, senderId, senderName, msg)
+        NotifHub.onMessage(this, senderId, senderName, via, msg)
     }
 
     override fun onPeerHello(peerId: String, peerName: String, isPc: Boolean) {

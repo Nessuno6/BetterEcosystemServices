@@ -20,6 +20,8 @@
         android:usesPermissionFlags="neverForLocation" />
     <!-- Optional app lock (Settings → General → Security). -->
     <uses-permission android:name="android.permission.USE_BIOMETRIC" />
+    <!-- Keep Core transport active after reboot. -->
+    <uses-permission android:name="android.permission.RECEIVE_BOOT_COMPLETED" />
     <!-- Installing official standalone plugins and Core updates from GitHub Releases. -->
     <uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES" />
 
@@ -97,6 +99,15 @@
         <receiver
             android:name=".InstallResultReceiver"
             android:exported="false" />
+
+        <receiver
+            android:name=".CoreBootReceiver"
+            android:exported="true">
+            <intent-filter>
+                <action android:name="android.intent.action.BOOT_COMPLETED" />
+                <action android:name="android.intent.action.MY_PACKAGE_REPLACED" />
+            </intent-filter>
+        </receiver>
 
         <!-- Thin zero-logic proxy forwarding System Intelligence broadcasts to the standalone Intelligence plugin. -->
         <receiver

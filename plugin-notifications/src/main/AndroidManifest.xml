@@ -5,6 +5,7 @@
     <uses-permission android:name="com.deangelis.betterecosystemservices.permission.PLUGIN_IPC" />
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
     <uses-permission android:name="android.permission.POST_PROMOTED_NOTIFICATIONS" />
+    <uses-permission android:name="android.permission.RECEIVE_BOOT_COMPLETED" />
     <uses-permission
         android:name="android.permission.QUERY_ALL_PACKAGES"
         tools:ignore="QueryAllPackagesPermission" />
@@ -72,5 +73,32 @@
         <receiver
             android:name=".StopSharingReceiver"
             android:exported="false" />
+
+        <receiver
+            android:name=".ApprovalCommandReceiver"
+            android:exported="true"
+            android:permission="android.permission.DUMP">
+            <intent-filter>
+                <action android:name="com.deangelis.betterecosystemservices.plugin.notifications.ACTION_APPROVAL_REQUEST" />
+                <action android:name="com.deangelis.betterecosystemservices.plugin.notifications.ACTION_APPROVAL_STATUS" />
+            </intent-filter>
+        </receiver>
+
+        <receiver
+            android:name=".ApprovalActionReceiver"
+            android:exported="false" />
+
+        <receiver
+            android:name=".ApprovalExpiryReceiver"
+            android:exported="false" />
+
+        <receiver
+            android:name=".ApprovalBootReceiver"
+            android:exported="true">
+            <intent-filter>
+                <action android:name="android.intent.action.BOOT_COMPLETED" />
+                <action android:name="android.intent.action.MY_PACKAGE_REPLACED" />
+            </intent-filter>
+        </receiver>
     </application>
 </manifest>

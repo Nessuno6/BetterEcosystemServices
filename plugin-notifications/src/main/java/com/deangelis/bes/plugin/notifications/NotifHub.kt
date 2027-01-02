@@ -2,6 +2,7 @@ package com.deangelis.bes.plugin.notifications
 
 import android.content.Context
 import com.deangelis.bes.plugin.api.BesCoreClient
+import com.deangelis.bes.plugin.api.PeerVia
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -47,6 +48,7 @@ object NotifHub {
                     _sharedWith.value = NotifPrefs.sharedWith(app)
                     _peerApps.value = NotifPrefs.peerApps(app)
                     History.load(app)
+                    ApprovalManager.init(app)
                     initialized = true
                 }
             }
@@ -251,6 +253,7 @@ object NotifHub {
             if (BesCoreClient.state.value.peers[peerId]?.pc == true) {
                 PcOutbox.flush(app, peerId)
             }
+            ApprovalManager.onPeerHello(app, peerId)
         }
     }
 
@@ -258,6 +261,7 @@ object NotifHub {
         val app = ctx.applicationContext
         init(app)
         PcOutbox.forget(app, peerId)
+        ApprovalManager.onPeerRemoved(app, peerId)
         Mirror.removeFrom(app, peerId)
         synchronized(peerLock) {
             val map = _peerApps.value - peerId
@@ -291,10 +295,11 @@ object NotifHub {
             NotifPrefs.clearPeerApps(app)
         }
         PcOutbox.clearAll(app)
+        ApprovalManager.onUnpaired(app)
         Mirror.removeAll(app)
     }
 
-    fun onMessage(ctx: Context, senderId: String, name: String, msg: JSONObject) {
+    fun onMessage(ctx: Context, senderId: String, name: String, via: PeerVia, msg: JSONObject) {
         val app = ctx.applicationContext
         init(app)
         when (msg.optString("t")) {
@@ -360,6 +365,9 @@ object NotifHub {
             "replied" -> if (!msg.optBoolean("ok")) {
                 Mirror.showReply(app, Mirror.localKey(senderId, msg.optString("key")), msg.optString("text"), failed = true)
             }
+            "approvalReq" -> ApprovalManager.onIncomingRequest(app, senderId, name, via, msg)
+            "approvalAns" -> ApprovalManager.onIncomingAnswer(app, senderId, name, via, msg)
+            "approvalCancel" -> ApprovalManager.onIncomingCancel(app, senderId, via, msg)
         }
     }
 

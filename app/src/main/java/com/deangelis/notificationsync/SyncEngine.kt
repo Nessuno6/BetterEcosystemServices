@@ -617,6 +617,13 @@ object SyncEngine {
             seenMessageIds[id] = Unit
         }
 
+        val t = msg.optString("t")
+        val known = _peers.value[senderId]
+        // Never auto-register an unknown/forgotten device from an approval answer.
+        if (known == null && t == "approvalAns") {
+            Log.w(TAG, "Dropped approvalAns from unknown/unpaired peer $senderId")
+            return
+        }
         val now = System.currentTimeMillis()
         val name = msg.optString("name", "Device")
         val direct = WifiDirect.isDirectAddress(from)
@@ -641,7 +648,6 @@ object SyncEngine {
                 lastError = null,
             )
         }
-        val known = _peers.value[senderId]
         if (known == null || known.name != name || now - known.lastSeen > 60_000) {
             updatePeer(senderId) { it.copy(name = name, lastSeen = now) }
         }
@@ -649,7 +655,6 @@ object SyncEngine {
             stopDiscoveryIfSettled()
         }
 
-        val t = msg.optString("t")
         if (t !in CONTROL && !t.startsWith("share") && t != "shared" && _peers.value[senderId]?.enabled == false) return
 
         when (t) {

@@ -10,7 +10,7 @@ class PluginBusRoutingTest {
     @Test
     fun routesEveryProtocolMessageToItsOwningPlugin() {
         // Notifications
-        for (t in listOf("post", "remove", "detach", "sync", "dismiss", "test", "reply", "replied", "media", "act", "apps", "allow", "shareReq", "shareGrant", "shareDeny", "shareStop", "shareCancel", "shared")) {
+        for (t in listOf("post", "remove", "detach", "sync", "dismiss", "test", "reply", "replied", "media", "act", "apps", "allow", "shareReq", "shareGrant", "shareDeny", "shareStop", "shareCancel", "shared", "approvalReq", "approvalAns", "approvalCancel")) {
             assertEquals("type=$t", BesPluginContract.Plugin.Notifications, PluginBus.routeMessageType(t))
         }
         // Smart Calendar Sync

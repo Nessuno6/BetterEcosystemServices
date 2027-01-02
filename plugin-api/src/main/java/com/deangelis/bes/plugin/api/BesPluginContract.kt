@@ -44,6 +44,7 @@ object BesPluginContract {
                 "post", "remove", "detach", "sync", "dismiss", "test",
                 "reply", "replied", "media", "act", "apps", "allow",
                 "shareReq", "shareGrant", "shareDeny", "shareStop", "shareCancel", "shared",
+                "approvalReq", "approvalAns", "approvalCancel",
             ),
         ),
         Calendar(
